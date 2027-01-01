@@ -32,15 +32,18 @@ type Options struct {
 }
 
 type uploadSnapshot struct {
-	active    bool
-	done      bool
-	status    string
-	processed uint64
-	total     uint64
-	newID     string
-	resultURL string
-	errMsg    string
-	needsEULA bool
+	folderPath string
+	folderName string
+	active     bool
+	done       bool
+	status     string
+	processed  uint64
+	total      uint64
+	newID      string
+	createdNew bool
+	resultURL  string
+	errMsg     string
+	needsEULA  bool
 }
 
 type syncSnapshot struct {
@@ -152,6 +155,7 @@ type Model struct {
 
 	// Active upload state mirrored onto the window thread in OnWake
 	uploading       bool
+	uploadingFolder string
 	uploadStatus    string
 	uploadProcessed uint64
 	uploadTotal     uint64
@@ -1001,6 +1005,28 @@ func (m *Model) runSyncWorker(targets []*workshop.Item, opts workshop.SyncOption
 	}
 }
 
+func (m *Model) findItemByPath(folderPath string) *workshop.Item {
+	for _, it := range m.items {
+		if it.FolderPath == folderPath {
+			return it
+		}
+	}
+	return nil
+}
+
+func (m *Model) findDuplicateIDOwner(folderPath, id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return ""
+	}
+	for _, it := range m.items {
+		if it.FolderPath != folderPath && strings.TrimSpace(it.ID) == id {
+			return it.FolderName
+		}
+	}
+	return ""
+}
+
 func (m *Model) saveCurrent() bool {
 	it := m.selectedItem()
 	if it == nil {
@@ -1009,6 +1035,17 @@ func (m *Model) saveCurrent() bool {
 	id := strings.TrimSpace(m.editID)
 	if id != "" && !workshop.IsValidSteamID(id) {
 		m.toaster.Show(m.tr("Workshop ID 无效", "Invalid Workshop ID"), m.tr("必须为纯数字或留空（首次上传自动创建）。", "Must be digits only or empty (created on first upload)."), ui.ToastError)
+		return false
+	}
+	if other := m.findDuplicateIDOwner(it.FolderPath, id); other != "" {
+		m.toaster.Show(
+			m.tr("Workshop ID 重复", "Duplicate Workshop ID"),
+			m.tr(
+				fmt.Sprintf("ID %s 已被 %s 使用，已阻止保存以防覆盖错误工坊物品。", id, other),
+				fmt.Sprintf("ID %s is already used by %s; save blocked to prevent overwriting the wrong Workshop item.", id, other),
+			),
+			ui.ToastError,
+		)
 		return false
 	}
 	it.ID = id
@@ -1042,6 +1079,17 @@ func (m *Model) saveCurrent() bool {
 func (m *Model) revalidateCurrent() {
 	it := m.selectedItem()
 	if it == nil {
+		return
+	}
+	if other := m.findDuplicateIDOwner(it.FolderPath, strings.TrimSpace(it.ID)); other != "" {
+		m.toaster.Show(
+			m.tr("Workshop ID 重复", "Duplicate Workshop ID"),
+			m.tr(
+				fmt.Sprintf("ID %s 已被 %s 使用，已阻止上传以防覆盖错误工坊物品。", strings.TrimSpace(it.ID), other),
+				fmt.Sprintf("ID %s is already used by %s; upload blocked to prevent overwriting the wrong Workshop item.", strings.TrimSpace(it.ID), other),
+			),
+			ui.ToastError,
+		)
 		return
 	}
 	rep := workshop.ValidateWithFilter(it, m.currentFilterOptions())
@@ -1134,6 +1182,17 @@ func (m *Model) openConfirmUpload() {
 	if m.ignoreDirty && !m.saveWorkshopIgnore() {
 		return
 	}
+	if other := m.findDuplicateIDOwner(it.FolderPath, strings.TrimSpace(it.ID)); other != "" {
+		m.toaster.Show(
+			m.tr("Workshop ID 重复", "Duplicate Workshop ID"),
+			m.tr(
+				fmt.Sprintf("ID %s 已被 %s 使用，已阻止上传以防覆盖错误工坊物品。", strings.TrimSpace(it.ID), other),
+				fmt.Sprintf("ID %s is already used by %s; upload blocked to prevent overwriting the wrong Workshop item.", strings.TrimSpace(it.ID), other),
+			),
+			ui.ToastError,
+		)
+		return
+	}
 	rep := workshop.ValidateWithFilter(it, m.currentFilterOptions())
 	m.reports[it.FolderPath] = rep
 	m.rebuildDerivedCache()
@@ -1165,6 +1224,7 @@ func (m *Model) startUpload() {
 
 	m.showConfirmModal = false
 	m.uploading = true
+	m.uploadingFolder = it.FolderName
 	m.uploadStatus = m.tr("正在准备上传内容...", "Preparing upload...")
 	m.uploadProcessed = 0
 	m.uploadTotal = 0
@@ -1174,7 +1234,13 @@ func (m *Model) startUpload() {
 }
 
 func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, filterOpts workshop.FilterOptions, i18n *workshop.WorkshopI18n, openPub func(string) (steamugc.Publisher, error)) {
+	createdNew := false
 	publish := func(s uploadSnapshot) {
+		s.folderPath = item.FolderPath
+		s.folderName = item.FolderName
+		if s.newID != "" && createdNew {
+			s.createdNew = true
+		}
 		m.mu.Lock()
 		cp := s
 		m.pending = &cp
@@ -1202,6 +1268,7 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 		}
 		item.ID = strconv.FormatUint(newID, 10)
 		pubID = newID
+		createdNew = true
 		_ = workshop.WriteWorkshopTxt(&item)
 		publish(uploadSnapshot{active: true, status: uilang.Pick("已获取 Workshop ID: ", "Assigned Workshop ID: ") + item.ID, newID: item.ID, needsEULA: needsLegal})
 	} else {
@@ -1219,19 +1286,26 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 
 	uploadDir, plan, cleanup, err := workshop.PrepareFilteredUploadDir(&item, filterOpts)
 	if err != nil {
-		publish(uploadSnapshot{done: true, newID: item.ID, errMsg: uilang.Pick("过滤上传文件失败: ", "Failed to filter upload files: ") + err.Error()})
+		errSnap := uploadSnapshot{done: true, errMsg: uilang.Pick("过滤上传文件失败: ", "Failed to filter upload files: ") + err.Error()}
+		if createdNew {
+			errSnap.newID = item.ID
+		}
+		publish(errSnap)
 		return
 	}
 	defer cleanup()
 	if plan != nil && len(plan.ExcludedFiles) > 0 {
-		publish(uploadSnapshot{
+		s := uploadSnapshot{
 			active: true,
 			status: uilang.Pick(
 				fmt.Sprintf("已过滤 %d 项残留文件，正在上传...", len(plan.ExcludedFiles)),
 				fmt.Sprintf("Filtered %d item(s), uploading...", len(plan.ExcludedFiles)),
 			),
-			newID: item.ID,
-		})
+		}
+		if createdNew {
+			s.newID = item.ID
+		}
+		publish(s)
 	}
 
 	defaultLang := "english"
@@ -1251,16 +1325,23 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 	}
 
 	res, err := pub.SubmitUpdate(ctx, req, func(p steamugc.UploadProgress) {
-		publish(uploadSnapshot{
+		s := uploadSnapshot{
 			active:    true,
 			status:    p.StatusText,
 			processed: p.Processed,
 			total:     p.Total,
-			newID:     item.ID,
-		})
+		}
+		if createdNew {
+			s.newID = item.ID
+		}
+		publish(s)
 	})
 	if err != nil {
-		publish(uploadSnapshot{done: true, newID: item.ID, errMsg: err.Error(), needsEULA: res.NeedsLegalAgreement})
+		s := uploadSnapshot{done: true, errMsg: err.Error(), needsEULA: res.NeedsLegalAgreement}
+		if createdNew {
+			s.newID = item.ID
+		}
+		publish(s)
 		return
 	}
 	finalID := strconv.FormatUint(res.PublishedFileID, 10)
@@ -1268,7 +1349,7 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 
 	extraLangs := i18n.OrderedLanguages()
 	for idx, lang := range extraLangs {
-		publish(uploadSnapshot{
+		s := uploadSnapshot{
 			active: true,
 			status: uilang.Pick(
 				fmt.Sprintf("正在推送多语言元数据 [%s] (%d/%d)...", lang, idx+1, len(extraLangs)),
@@ -1276,8 +1357,11 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 			),
 			processed: 100,
 			total:     100,
-			newID:     finalID,
-		})
+		}
+		if createdNew {
+			s.newID = finalID
+		}
+		publish(s)
 		loc := i18n.Translations[lang]
 		locTitle := loc.Title
 		if strings.TrimSpace(locTitle) == "" {
@@ -1295,24 +1379,31 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 			Description:     locDesc,
 		}, nil)
 		if locErr != nil {
-			publish(uploadSnapshot{done: true, newID: finalID, errMsg: uilang.Pick(
+			s := uploadSnapshot{done: true, errMsg: uilang.Pick(
 				fmt.Sprintf("主内容已上传，但推送语言 %s 失败: %v", lang, locErr),
 				fmt.Sprintf("Primary content uploaded, but pushing language %s failed: %v", lang, locErr),
-			), needsEULA: needsEULA || locRes.NeedsLegalAgreement})
+			), needsEULA: needsEULA || locRes.NeedsLegalAgreement}
+			if createdNew {
+				s.newID = finalID
+			}
+			publish(s)
 			return
 		}
 		needsEULA = needsEULA || locRes.NeedsLegalAgreement
 	}
 
-	publish(uploadSnapshot{
+	doneSnap := uploadSnapshot{
 		done:      true,
 		status:    uilang.Pick("上传完成", "Upload complete"),
 		processed: 100,
 		total:     100,
-		newID:     finalID,
 		resultURL: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + finalID,
 		needsEULA: needsEULA,
-	})
+	}
+	if createdNew {
+		doneSnap.newID = finalID
+	}
+	publish(doneSnap)
 }
 
 // OnWake applies background upload and sync snapshots on the window thread.
@@ -1355,33 +1446,41 @@ func (m *Model) OnWake() bool {
 
 	if snap != nil {
 		changed = true
-		if snap.newID != "" {
-			if it := m.selectedItem(); it != nil {
-				it.ID = snap.newID
+		targetItem := m.findItemByPath(snap.folderPath)
+		if snap.createdNew && snap.newID != "" {
+			if targetItem != nil {
+				targetItem.ID = snap.newID
 			}
-			m.editID = snap.newID
+			if m.loadedFolder == snap.folderPath {
+				m.editID = snap.newID
+			}
 		}
-
+		sameSelection := m.loadedFolder == snap.folderPath
 		if snap.done {
 			m.uploading = false
+			m.uploadingFolder = ""
 			if snap.errMsg != "" {
 				m.uploadStatus = m.tr("上传失败", "Upload failed")
-				m.lastUploadErr = snap.errMsg
-				m.toaster.Show(m.tr("上传失败", "Upload failed"), snap.errMsg, ui.ToastError)
+				if sameSelection {
+					m.lastUploadErr = snap.errMsg
+				}
+				m.toaster.Show(m.tr("上传失败", "Upload failed"), snap.folderName+": "+snap.errMsg, ui.ToastError)
 			} else {
 				m.uploadStatus = snap.status
 				m.uploadProcessed = snap.processed
 				m.uploadTotal = snap.total
-				m.lastUploadURL = snap.resultURL
-				m.lastUploadErr = ""
-				m.rebuildDerivedCache()
-				if snap.needsEULA {
-					m.toaster.Show(m.tr("上传成功（需同意协议）", "Uploaded (EULA required)"), m.tr("请在 Steam 中接受创意工坊法律协议。", "Please accept the Steam Workshop Subscriber Agreement in Steam."), ui.ToastWarning)
-				} else {
-					m.toaster.Show(m.tr("上传成功", "Upload succeeded"), snap.resultURL, ui.ToastSuccess)
+				if sameSelection {
+					m.lastUploadURL = snap.resultURL
+					m.lastUploadErr = ""
+					m.rebuildDerivedCache()
 				}
-				if it := m.selectedItem(); it != nil {
-					m.StartSyncCheck(it.FolderPath, false)
+				if snap.needsEULA {
+					m.toaster.Show(m.tr("上传成功（需同意协议）", "Uploaded (EULA required)"), snap.folderName+": "+m.tr("请在 Steam 中接受创意工坊法律协议。", "Please accept the Steam Workshop Subscriber Agreement in Steam."), ui.ToastWarning)
+				} else {
+					m.toaster.Show(m.tr("上传成功", "Upload succeeded"), snap.folderName+" · "+snap.resultURL, ui.ToastSuccess)
+				}
+				if snap.folderPath != "" {
+					m.StartSyncCheck(snap.folderPath, false)
 				}
 			}
 		} else {

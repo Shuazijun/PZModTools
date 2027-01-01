@@ -725,3 +725,193 @@ func TestGUILanguageSwitchAndByteLimits(t *testing.T) {
 		t.Fatalf("expected Chinese sync summary after switching back to ZH, got %q", m.cachedSyncSummary)
 	}
 }
+
+type blockingFakePublisher struct {
+	started       chan struct{}
+	release       chan struct{}
+	nextCreatedID uint64
+}
+
+func (b *blockingFakePublisher) CreateItem(ctx context.Context) (uint64, bool, error) {
+	if b.started != nil {
+		close(b.started)
+	}
+	if b.release != nil {
+		<-b.release
+	}
+	return b.nextCreatedID, false, nil
+}
+
+func (b *blockingFakePublisher) SubmitUpdate(ctx context.Context, req steamugc.UploadRequest, onProgress func(steamugc.UploadProgress)) (steamugc.UploadResult, error) {
+	if onProgress != nil {
+		onProgress(steamugc.UploadProgress{
+			Status:     steamugc.UpdateStatusUploadingContent,
+			StatusText: "Uploading...",
+			Processed:  50,
+			Total:      100,
+		})
+	}
+	if b.started != nil && b.nextCreatedID == 0 {
+		close(b.started)
+	}
+	if b.release != nil && b.nextCreatedID == 0 {
+		<-b.release
+	}
+	return steamugc.UploadResult{PublishedFileID: req.PublishedFileID}, nil
+}
+
+func (b *blockingFakePublisher) Close() error { return nil }
+
+func TestGUIUploadSwitchSelectionDoesNotCorruptID(t *testing.T) {
+	wsDir := t.TempDir()
+	alpha, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir,
+		FolderName:  "ModAlpha",
+		ModID:       "ModAlpha",
+		Title:       "Mod Alpha",
+		Description: "Alpha desc",
+		Tags:        []string{"Build 42"},
+		Visibility:  "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha.ID = "1000000001"
+	if err := workshop.WriteWorkshopTxt(alpha); err != nil {
+		t.Fatal(err)
+	}
+	beta, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir,
+		FolderName:  "ModBeta",
+		ModID:       "ModBeta",
+		Title:       "Mod Beta",
+		Description: "Beta desc",
+		Tags:        []string{"Build 42"},
+		Visibility:  "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta.ID = "1000000002"
+	if err := workshop.WriteWorkshopTxt(beta); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Existing-ID update while switching selection from ModAlpha to ModBeta.
+	bp := &blockingFakePublisher{
+		started: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	m := NewModel(Options{
+		WorkshopDir:   wsDir,
+		OpenPublisher: func(string) (steamugc.Publisher, error) { return bp, nil },
+	})
+	_ = openTestDriver(t, m)
+
+	alphaIdx, betaIdx := -1, -1
+	for i, it := range m.items {
+		switch it.FolderName {
+		case "ModAlpha":
+			alphaIdx = i
+		case "ModBeta":
+			betaIdx = i
+		}
+	}
+	if alphaIdx < 0 || betaIdx < 0 {
+		t.Fatalf("missing test mods: alpha=%d beta=%d", alphaIdx, betaIdx)
+	}
+
+	m.selectIndex(alphaIdx, true)
+	m.startUpload()
+	<-bp.started
+
+	// Switch to ModBeta mid-upload and drain progress snapshot.
+	m.selectIndex(betaIdx, false)
+	m.OnWake()
+	if m.items[betaIdx].ID != "1000000002" || m.editID != "1000000002" {
+		t.Fatalf("mid-upload progress corrupted ModBeta ID: item=%q edit=%q", m.items[betaIdx].ID, m.editID)
+	}
+
+	close(bp.release)
+	for i := 0; i < 100; i++ {
+		m.OnWake()
+		if !m.uploading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.uploading {
+		t.Fatalf("expected upload to complete")
+	}
+	if m.items[betaIdx].ID != "1000000002" || m.editID != "1000000002" {
+		t.Fatalf("completed upload corrupted ModBeta ID: item=%q edit=%q", m.items[betaIdx].ID, m.editID)
+	}
+
+	// 2. New-item upload (CreateItem -> 9000000001) while switching selection to ModBeta.
+	newMod, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir,
+		FolderName:  "ModNew",
+		ModID:       "ModNew",
+		Title:       "Mod New",
+		Description: "New desc",
+		Tags:        []string{"Build 42"},
+		Visibility:  "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bpNew := &blockingFakePublisher{
+		started:       make(chan struct{}),
+		release:       make(chan struct{}),
+		nextCreatedID: 9000000001,
+	}
+	m.openPublisher = func(string) (steamugc.Publisher, error) { return bpNew, nil }
+	m.refresh("ModNew")
+
+	newIdx := -1
+	betaIdx = -1
+	for i, it := range m.items {
+		switch it.FolderName {
+		case "ModNew":
+			newIdx = i
+		case "ModBeta":
+			betaIdx = i
+		}
+	}
+	m.selectIndex(newIdx, true)
+	m.startUpload()
+	<-bpNew.started
+
+	m.selectIndex(betaIdx, false)
+	close(bpNew.release)
+	for i := 0; i < 100; i++ {
+		m.OnWake()
+		if !m.uploading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.uploading {
+		t.Fatalf("expected new-mod upload to complete")
+	}
+	if m.items[newIdx].ID != "9000000001" {
+		t.Fatalf("expected ModNew ID=9000000001, got %q", m.items[newIdx].ID)
+	}
+	if m.items[betaIdx].ID != "1000000002" || m.editID != "1000000002" {
+		t.Fatalf("new-mod upload corrupted ModBeta ID: item=%q edit=%q", m.items[betaIdx].ID, m.editID)
+	}
+	if savedNew, err := workshop.ReadWorkshopTxt(newMod.FolderPath); err != nil || savedNew.ID != "9000000001" {
+		t.Fatalf("expected ModNew workshop.txt updated to 9000000001, got %+v err=%v", savedNew, err)
+	}
+
+	// 3. Duplicate Workshop ID guard prevents saving ModBeta with ModAlpha's ID.
+	m.selectIndex(betaIdx, true)
+	m.editID = "1000000001"
+	if m.saveCurrent() {
+		t.Fatalf("expected saveCurrent to reject duplicate Workshop ID")
+	}
+	savedBeta, err := workshop.ReadWorkshopTxt(beta.FolderPath)
+	if err != nil || savedBeta.ID != "1000000002" {
+		t.Fatalf("expected ModBeta workshop.txt untouched with ID=1000000002, got %+v err=%v", savedBeta, err)
+	}
+}

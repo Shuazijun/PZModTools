@@ -264,9 +264,9 @@ func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onP
 			PublishedFileID:     req.PublishedFileID,
 			NeedsLegalAgreement: res.NeedsLegalAgreement,
 		}, fmt.Errorf(uilang.Pick(
-			"提交工坊更新失败: %s (code=%d)",
-			"failed to submit Workshop update: %s (code=%d)",
-		), EResultName(res.Result), res.Result)
+			"提交工坊更新失败 (ID=%d): %s (code=%d)",
+			"failed to submit Workshop update (ID=%d): %s (code=%d)",
+		), req.PublishedFileID, EResultName(res.Result), res.Result)
 	}
 	id := res.PublishedFileID
 	if id == 0 {

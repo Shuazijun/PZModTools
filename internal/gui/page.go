@@ -497,7 +497,11 @@ func (m *Model) renderDetail(t ui.Theme) {
 							frac = float32(m.uploadProcessed) / float32(m.uploadTotal)
 						}
 						ui.Column().FillWidth().Gap(4).Children(func() {
-							ui.Text(m.uploadStatus).FontSize(t.Metrics.FontSizeS).Muted()
+							statusText := m.uploadStatus
+							if m.uploadingFolder != "" {
+								statusText = "[" + m.uploadingFolder + "] " + statusText
+							}
+							ui.Text(statusText).FontSize(t.Metrics.FontSizeS).Muted()
 							bar := ui.Progress(frac).Label(m.tr("上传进度", "Upload Progress")).FillWidth()
 							if m.uploadTotal == 0 {
 								bar.Indeterminate()
@@ -624,6 +628,9 @@ func (m *Model) renderConfirmModal(t ui.Theme) {
 		Width:       480,
 	}, func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
+			if it := m.selectedItem(); it != nil {
+				ui.Text(m.tr("目录: ", "Folder: ") + it.FolderName).FontSize(t.Metrics.FontSizeS).Muted()
+			}
 			ui.Text(m.tr("标题: ", "Title: ") + m.editTitle).FontSize(t.Metrics.FontSizeM).Weight(ui.WeightMedium)
 			ui.Text("Workshop ID: " + idDesc).FontSize(t.Metrics.FontSizeS).Muted()
 			ui.Text(m.tr("可见性: ", "Visibility: ") + m.visLabel(workshop.IntToVisibility(m.editVisibilityIdx))).FontSize(t.Metrics.FontSizeS).Muted()
