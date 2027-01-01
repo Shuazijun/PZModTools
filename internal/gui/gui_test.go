@@ -1422,3 +1422,164 @@ func TestGUIEditorEnqueueWhileUploading(t *testing.T) {
 		t.Fatalf("unexpected saved IDs: alpha=%q beta=%q", savedAlpha.ID, savedBeta.ID)
 	}
 }
+
+func TestGUIPreviewImageAndClickableWorkshopLinks(t *testing.T) {
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+
+	wsDir := t.TempDir()
+	it, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "PreviewLinkMod", ModID: "PreviewLinkMod",
+		Title: "Preview Link Mod", Description: "Preview and URL test", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.ID = "5000000001"
+	if err := workshop.WriteWorkshopTxt(it); err != nil {
+		t.Fatal(err)
+	}
+
+	var opened []string
+	m := NewModel(Options{
+		WorkshopDir: wsDir,
+		UILang:      "zh",
+		OpenURL: func(u string) error {
+			opened = append(opened, u)
+			return nil
+		},
+	})
+	if m.cachedPreviewBitmap.Width != 512 || m.cachedPreviewBitmap.Height != 512 || len(m.cachedPreviewBitmap.Pix) != 512*512*4 {
+		t.Fatalf("expected 512x512 BGRA preview bitmap cached, got %dx%d (%d bytes)", m.cachedPreviewBitmap.Width, m.cachedPreviewBitmap.Height, len(m.cachedPreviewBitmap.Pix))
+	}
+
+	inv := new(app.Invalidator)
+	m.SetInvalidator(inv)
+	page := ui.NewPage(ui.PageConfig{
+		View:        m.Page,
+		Theme:       &m.theme,
+		Invalidator: inv,
+	})
+	m.page = page
+	cfg := app.Config{
+		Title:       "PZModTools Preview & Link Test",
+		Width:       1140,
+		Height:      780,
+		Invalidator: inv,
+		OnWake:      func() { m.OnWake() },
+	}
+	page.Init(cfg.Tree)
+	attached := ui.Host{
+		Tree: cfg.Tree, Paint: cfg.Paint, TextInput: cfg.TextInput,
+		OnScroll: cfg.OnScroll, OnKey: cfg.OnKey, OnShortcut: cfg.OnShortcut, OnPointer: cfg.OnPointer,
+		OnFileDrop: cfg.OnFileDrop,
+	}
+	page.Attach(&attached)
+	cfg.Tree, cfg.Paint, cfg.TextInput = attached.Tree, attached.Paint, attached.TextInput
+	cfg.OnScroll, cfg.OnKey, cfg.OnShortcut, cfg.OnPointer = attached.OnScroll, attached.OnKey, attached.OnShortcut, attached.OnPointer
+	cfg.OnFileDrop = attached.OnFileDrop
+
+	sess, err := headless.Open(cfg, nil, headless.Options{})
+	if err != nil {
+		t.Fatalf("headless.Open: %v", err)
+	}
+	defer func() {
+		page.Close()
+		sess.Close()
+	}()
+
+	d := sess.Driver()
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sess.Expect("layout", "clean"); err != nil {
+		t.Errorf("editor layout check failed: %v\nTREE:\n%s", err, sess.Tree(""))
+	}
+	if err := sess.Expect("named"); err != nil {
+		t.Errorf("editor named check failed: %v\nTREE:\n%s", err, sess.Tree(""))
+	}
+
+	wantURL := "https://steamcommunity.com/sharedfiles/filedetails/?id=5000000001"
+	clickLabel(t, d, "打开工坊页")
+	if len(opened) != 1 || opened[0] != wantURL {
+		t.Fatalf("expected header link to open %q, got %v", wantURL, opened)
+	}
+
+	// Scroll Editor pane to the Publish card URL link and click it.
+	foundURLBtn := false
+	for i := 0; i < 12; i++ {
+		for _, h := range d.Snapshot().Hits {
+			if h.Label == wantURL {
+				foundURLBtn = true
+				break
+			}
+		}
+		if foundURLBtn {
+			break
+		}
+		if err := d.Scroll(gfx.ScrollEvent{X: 700, Y: 400, DeltaY: 320, Precise: true}); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.Paint(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !foundURLBtn {
+		t.Fatalf("could not find clickable URL %q in Publish card", wantURL)
+	}
+	clickLabel(t, d, wantURL)
+	if len(opened) != 2 || opened[1] != wantURL {
+		t.Fatalf("expected publish card link to open %q, got %v", wantURL, opened)
+	}
+
+	// Check Upload Queue page clickable URL link & layout across ZH/EN x Light/Dark.
+	now := time.Now()
+	j1 := m.newUploadJob(it, "v1.0", m.currentFilterOptions(), m.currentWorkshopI18n())
+	j1.status = jobSucceeded
+	j1.startedAt = now.Add(-1 * time.Second)
+	j1.finishedAt = now
+	j1.resultURL = wantURL
+	j2 := m.newUploadJob(it, "v1.1", m.currentFilterOptions(), m.currentWorkshopI18n())
+	j2.status = jobFailed
+	j2.startedAt = now.Add(-500 * time.Millisecond)
+	j2.finishedAt = now
+	j2.errMsg = "SubmitItemUpdate failed: AccessDenied (code=15, ID=5000000001)"
+	m.uploadJobs = []*uploadJob{j1, j2}
+	m.activeView = viewUploads
+	m.rebuildQueueCache()
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, wantURL)
+	if len(opened) != 3 || opened[2] != wantURL {
+		t.Fatalf("expected upload job link to open %q, got %v", wantURL, opened)
+	}
+
+	for _, lang := range []uilang.Lang{uilang.ZH, uilang.EN} {
+		m.uiLang = lang
+		uilang.Set(lang)
+		m.rebuildDerivedCache()
+		m.rebuildSidebarSyncCache()
+		m.rebuildQueueCache()
+		for _, mode := range []struct {
+			name string
+			dark bool
+		}{
+			{"light", false},
+			{"dark", true},
+		} {
+			t.Run(string(lang)+"_"+mode.name, func(t *testing.T) {
+				m.darkMode = mode.dark
+				if err := d.Paint(); err != nil {
+					t.Fatalf("Paint: %v", err)
+				}
+				if err := sess.Expect("layout", "clean"); err != nil {
+					t.Errorf("upload page layout check failed: %v\nTREE:\n%s", err, sess.Tree(""))
+				}
+				if err := sess.Expect("named"); err != nil {
+					t.Errorf("upload page named check failed: %v\nTREE:\n%s", err, sess.Tree(""))
+				}
+			})
+		}
+	}
+}

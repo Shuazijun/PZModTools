@@ -237,8 +237,11 @@ func (m *Model) renderUploadJobCard(t ui.Theme, job *uploadJob) {
 			})
 		} else if job.status == jobSucceeded {
 			ui.Column().FillWidth().Gap(4).Children(func() {
-				ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-					ui.Wrap(m.tr("工坊地址: ", "Workshop URL: ") + job.resultURL).FontSize(t.Metrics.FontSizeS).Color(t.Success).Grow(1)
+				ui.Flow().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+					ui.Text(m.tr("工坊地址:", "Workshop URL:")).FontSize(t.Metrics.FontSizeS).Color(t.Success)
+					if ui.Button(job.resultURL).Variant(ui.ButtonLink).Clicked() {
+						m.openWorkshopURL(job.resultURL)
+					}
 					if ui.Button(m.tr("在编辑器中查看", "Open in Editor")).Variant(ui.ButtonDefault).Clicked() {
 						m.openJobInEditor(job.folderPath)
 					}
@@ -250,12 +253,17 @@ func (m *Model) renderUploadJobCard(t ui.Theme, job *uploadJob) {
 		} else if job.status == jobFailed {
 			ui.Column().FillWidth().Gap(6).Children(func() {
 				ui.Wrap(job.errMsg).FontSize(t.Metrics.FontSizeS).Color(t.Danger)
-				ui.Flow().FillWidth().Gap(8).Children(func() {
+				ui.Flow().FillWidth().Gap(8).Items(ui.Center).Children(func() {
 					if ui.Button(m.tr("重试", "Retry")).Variant(ui.ButtonSecondary).Clicked() {
 						m.retrySingleJob(job.id)
 					}
 					if ui.Button(m.tr("在编辑器中查看", "Open in Editor")).Variant(ui.ButtonDefault).Clicked() {
 						m.openJobInEditor(job.folderPath)
+					}
+					if workshop.IsValidSteamID(strings.TrimSpace(job.workshopID)) {
+						if ui.Button(m.tr("打开工坊页", "Open Workshop Page")).Variant(ui.ButtonLink).Clicked() {
+							m.openWorkshopURL("https://steamcommunity.com/sharedfiles/filedetails/?id=" + strings.TrimSpace(job.workshopID))
+						}
 					}
 				})
 			})

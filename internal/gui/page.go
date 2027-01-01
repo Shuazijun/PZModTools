@@ -299,6 +299,11 @@ func (m *Model) renderDetail(t ui.Theme) {
 					if m.cachedSyncBadge != "" {
 						ui.Badge(m.cachedSyncBadge).Variant(syncBadgeVariant(m.cachedSyncStatus))
 					}
+					if id := strings.TrimSpace(m.editID); workshop.IsValidSteamID(id) {
+						if ui.Button(m.tr("打开工坊页", "Open Workshop Page")).Variant(ui.ButtonLink).Clicked() {
+							m.openWorkshopURL("https://steamcommunity.com/sharedfiles/filedetails/?id=" + id)
+						}
+					}
 				})
 				ui.Wrap(it.FolderPath).FontSize(t.Metrics.FontSizeS).Muted()
 			})
@@ -429,19 +434,45 @@ func (m *Model) renderDetail(t ui.Theme) {
 						}
 					})
 
-					// Preview image row
-					ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-						previewText := m.tr("preview.png 未就绪", "preview.png missing")
-						if rep != nil && rep.PreviewWidth > 0 {
-							previewText = fmt.Sprintf("preview.png: %dx%d (%d KB)", rep.PreviewWidth, rep.PreviewHeight, (rep.PreviewBytes+1023)/1024)
+					// Preview image section
+					ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
+						if m.cachedPreviewBitmap.Width > 0 {
+							ui.Image(m.cachedPreviewBitmap).
+								Width(96).
+								Height(96).
+								Shrink(0).
+								Radius(t.Metrics.RadiusControl).
+								Border(1, t.Border).
+								Hit(ui.ID(), m.tr("Mod 预览图", "Mod preview image"))
+						} else {
+							ui.Column().
+								Width(96).
+								Height(96).
+								Shrink(0).
+								Center().
+								Background(t.Muted).
+								Border(1, t.Border).
+								Radius(t.Metrics.RadiusControl).
+								Children(func() {
+									ui.Text(m.tr("无预览图", "No Preview")).FontSize(t.Metrics.FontSizeS).Muted()
+								})
 						}
-						ui.Text(previewText).FontSize(t.Metrics.FontSizeS).Muted().Grow(1)
-						if ui.Button(m.tr("生成默认预览图", "Generate Default Preview")).Variant(ui.ButtonDefault).Clicked() {
-							m.generateDefaultPreview()
-						}
-						if ui.Button(m.tr("导入预览图", "Import Preview")).Variant(ui.ButtonDefault).Clicked() {
-							m.showPreviewModal = true
-						}
+						ui.Column().Grow(1).Gap(6).Children(func() {
+							ui.Text(m.tr("封面预览图 (preview.png)", "Cover Preview (preview.png)")).FontSize(t.Metrics.FontSizeS).Weight(ui.WeightMedium)
+							previewText := m.tr("preview.png 未就绪", "preview.png missing")
+							if rep != nil && rep.PreviewWidth > 0 {
+								previewText = fmt.Sprintf("preview.png: %dx%d (%d KB)", rep.PreviewWidth, rep.PreviewHeight, (rep.PreviewBytes+1023)/1024)
+							}
+							ui.Text(previewText).FontSize(t.Metrics.FontSizeS).Muted()
+							ui.Flow().FillWidth().Gap(8).Children(func() {
+								if ui.Button(m.tr("生成默认预览图", "Generate Default Preview")).Variant(ui.ButtonDefault).Clicked() {
+									m.generateDefaultPreview()
+								}
+								if ui.Button(m.tr("导入预览图", "Import Preview")).Variant(ui.ButtonDefault).Clicked() {
+									m.showPreviewModal = true
+								}
+							})
+						})
 					})
 
 					ui.Column().FillWidth().Gap(4).Children(func() {
@@ -562,8 +593,11 @@ func (m *Model) renderDetail(t ui.Theme) {
 							}
 						})
 					} else if m.lastUploadURL != "" {
-						ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
-							ui.Text(m.tr("工坊地址: ", "Workshop URL: ") + m.lastUploadURL).FontSize(t.Metrics.FontSizeS).Muted().Grow(1)
+						ui.Flow().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+							ui.Text(m.tr("工坊地址:", "Workshop URL:")).FontSize(t.Metrics.FontSizeS).Muted()
+							if ui.Button(m.lastUploadURL).Variant(ui.ButtonLink).Clicked() {
+								m.openWorkshopURL(m.lastUploadURL)
+							}
 							if len(m.uploadJobs) > 0 {
 								if ui.Button(m.tr("查看上传队列页", "Open Upload Queue")).Variant(ui.ButtonDefault).Clicked() {
 									m.activeView = viewUploads
@@ -687,12 +721,32 @@ func (m *Model) renderConfirmModal(t ui.Theme) {
 		Width:       480,
 	}, func() {
 		ui.Column().FillWidth().Gap(8).Children(func() {
-			if it := m.selectedItem(); it != nil {
-				ui.Text(m.tr("目录: ", "Folder: ") + it.FolderName).FontSize(t.Metrics.FontSizeS).Muted()
+			if m.cachedPreviewBitmap.Width > 0 {
+				ui.Row().FillWidth().Gap(12).Items(ui.Center).Children(func() {
+					ui.Image(m.cachedPreviewBitmap).
+						Width(72).
+						Height(72).
+						Shrink(0).
+						Radius(t.Metrics.RadiusControl).
+						Border(1, t.Border).
+						Hit(ui.ID(), m.tr("待上传预览图", "Upload preview image"))
+					ui.Column().Grow(1).Gap(4).Children(func() {
+						if it := m.selectedItem(); it != nil {
+							ui.Text(m.tr("目录: ", "Folder: ") + it.FolderName).FontSize(t.Metrics.FontSizeS).Muted()
+						}
+						ui.Text(m.tr("标题: ", "Title: ") + m.editTitle).FontSize(t.Metrics.FontSizeM).Weight(ui.WeightMedium)
+						ui.Text("Workshop ID: " + idDesc).FontSize(t.Metrics.FontSizeS).Muted()
+						ui.Text(m.tr("可见性: ", "Visibility: ") + m.visLabel(workshop.IntToVisibility(m.editVisibilityIdx))).FontSize(t.Metrics.FontSizeS).Muted()
+					})
+				})
+			} else {
+				if it := m.selectedItem(); it != nil {
+					ui.Text(m.tr("目录: ", "Folder: ") + it.FolderName).FontSize(t.Metrics.FontSizeS).Muted()
+				}
+				ui.Text(m.tr("标题: ", "Title: ") + m.editTitle).FontSize(t.Metrics.FontSizeM).Weight(ui.WeightMedium)
+				ui.Text("Workshop ID: " + idDesc).FontSize(t.Metrics.FontSizeS).Muted()
+				ui.Text(m.tr("可见性: ", "Visibility: ") + m.visLabel(workshop.IntToVisibility(m.editVisibilityIdx))).FontSize(t.Metrics.FontSizeS).Muted()
 			}
-			ui.Text(m.tr("标题: ", "Title: ") + m.editTitle).FontSize(t.Metrics.FontSizeM).Weight(ui.WeightMedium)
-			ui.Text("Workshop ID: " + idDesc).FontSize(t.Metrics.FontSizeS).Muted()
-			ui.Text(m.tr("可见性: ", "Visibility: ") + m.visLabel(workshop.IntToVisibility(m.editVisibilityIdx))).FontSize(t.Metrics.FontSizeS).Muted()
 			note := m.editChangeNote
 			if note == "" {
 				note = m.tr("（无更新日志）", "(no change note)")

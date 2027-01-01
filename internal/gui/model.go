@@ -13,6 +13,7 @@ import (
 	"pzmodtools/internal/uilang"
 	"pzmodtools/internal/workshop"
 
+	"github.com/vivaui/viva/gfx"
 	"github.com/vivaui/viva/ui"
 	uimarkdown "github.com/vivaui/viva/ui/markdown"
 	"github.com/vivaui/viva/window"
@@ -28,6 +29,7 @@ type Options struct {
 	AutoSync         bool
 	UILang           string
 	OpenPublisher    func(dllPath string) (steamugc.Publisher, error)
+	OpenURL          func(rawURL string) error
 }
 
 type syncSnapshot struct {
@@ -55,6 +57,7 @@ type Model struct {
 	autoSync         bool
 	allowedTags      []string
 	openPublisher    func(dllPath string) (steamugc.Publisher, error)
+	openURL          func(rawURL string) error
 
 	items              []*workshop.Item
 	reports            map[string]*workshop.ValidationReport
@@ -87,6 +90,11 @@ type Model struct {
 	cachedBBCodeWarn     string
 	previewMD            uimarkdown.State
 	previewShowRaw       bool
+	cachedPreviewBitmap  gfx.Bitmap
+	cachedPreviewPath    string
+	cachedPreviewModTime time.Time
+	cachedPreviewSize    int64
+	nextBitmapID         uint64
 
 	// Multi-language Workshop metadata (workshop_i18n.json)
 	steamLangCodes    []string
@@ -243,6 +251,10 @@ func NewModel(opts Options) *Model {
 	if openPub == nil {
 		openPub = steamugc.OpenClient
 	}
+	openURLFn := opts.OpenURL
+	if openURLFn == nil {
+		openURLFn = openBrowserURL
+	}
 
 	m := &Model{
 		workshopDir:       wsDir,
@@ -254,6 +266,7 @@ func NewModel(opts Options) *Model {
 		uiLang:            lang,
 		allowedTags:       workshop.LoadAllowedTags(gameDir),
 		openPublisher:     openPub,
+		openURL:           openURLFn,
 		reports:           make(map[string]*workshop.ValidationReport),
 		syncReports:       make(map[string]*workshop.SyncReport),
 		cachedSidebarSync: make(map[string]sidebarSyncInfo),
@@ -363,6 +376,7 @@ func (m *Model) selectIndex(idx int, force bool) {
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		m.cachedExcludedCount = 0
+		m.clearPreviewBitmapCache()
 		m.dirty = false
 		return
 	}
@@ -412,6 +426,7 @@ func (m *Model) selectIndex(idx int, force bool) {
 	m.ignoreDirty = false
 	m.lastUploadURL = it.WorkshopURL()
 	m.lastUploadErr = ""
+	m.reloadPreviewBitmap(false)
 	m.rebuildDerivedCache()
 }
 
@@ -1122,12 +1137,61 @@ func (m *Model) revalidateCurrent() {
 	}
 	rep := workshop.ValidateWithFilter(it, m.currentFilterOptions())
 	m.reports[it.FolderPath] = rep
+	m.reloadPreviewBitmap(false)
 	m.rebuildDerivedCache()
 	if rep.Valid() {
 		m.toaster.Show(m.tr("校验通过", "Validation passed"), it.FolderName, ui.ToastSuccess)
 	} else {
 		m.toaster.Show(m.tr("校验未通过", "Validation failed"), m.tr(fmt.Sprintf("发现 %d 个问题", len(rep.Issues)), fmt.Sprintf("%d issue(s) found", len(rep.Issues))), ui.ToastWarning)
 	}
+}
+
+func (m *Model) openWorkshopURL(rawURL string) {
+	u := strings.TrimSpace(rawURL)
+	if u == "" || m.openURL == nil {
+		return
+	}
+	if err := m.openURL(u); err != nil {
+		m.toaster.Show(m.tr("打开浏览器失败", "Failed to open browser"), err.Error(), ui.ToastError)
+	}
+}
+
+func (m *Model) clearPreviewBitmapCache() {
+	m.cachedPreviewBitmap = gfx.Bitmap{}
+	m.cachedPreviewPath = ""
+	m.cachedPreviewModTime = time.Time{}
+	m.cachedPreviewSize = 0
+}
+
+func (m *Model) reloadPreviewBitmap(force bool) {
+	it := m.selectedItem()
+	if it == nil {
+		m.clearPreviewBitmapCache()
+		return
+	}
+	p := it.PreviewImage()
+	st, err := os.Stat(p)
+	if err != nil || st.IsDir() {
+		m.clearPreviewBitmapCache()
+		return
+	}
+	if !force &&
+		m.cachedPreviewPath == p &&
+		m.cachedPreviewModTime.Equal(st.ModTime()) &&
+		m.cachedPreviewSize == st.Size() &&
+		m.cachedPreviewBitmap.Width > 0 {
+		return
+	}
+	m.nextBitmapID++
+	bm, err := loadPreviewBitmapFile(p, m.nextBitmapID)
+	if err != nil {
+		m.clearPreviewBitmapCache()
+		return
+	}
+	m.cachedPreviewBitmap = bm
+	m.cachedPreviewPath = p
+	m.cachedPreviewModTime = st.ModTime()
+	m.cachedPreviewSize = st.Size()
 }
 
 func (m *Model) generateDefaultPreview() {
@@ -1139,6 +1203,7 @@ func (m *Model) generateDefaultPreview() {
 		m.toaster.Show(m.tr("生成预览图失败", "Failed to generate preview"), err.Error(), ui.ToastError)
 		return
 	}
+	m.reloadPreviewBitmap(true)
 	m.revalidateCurrent()
 	m.toaster.Show(m.tr("已生成 512x512 预览图", "Generated 512x512 preview"), it.PreviewImage(), ui.ToastSuccess)
 }
@@ -1163,6 +1228,7 @@ func (m *Model) importPreview() {
 	}
 	m.showPreviewModal = false
 	m.previewSrcPath = ""
+	m.reloadPreviewBitmap(true)
 	m.revalidateCurrent()
 	m.toaster.Show(m.tr("预览图已导入并裁剪为 512x512", "Preview imported (512x512)"), filepath.Base(src), ui.ToastSuccess)
 }
@@ -1223,6 +1289,7 @@ func (m *Model) openConfirmUpload() {
 	}
 	rep := workshop.ValidateWithFilter(it, m.currentFilterOptions())
 	m.reports[it.FolderPath] = rep
+	m.reloadPreviewBitmap(false)
 	m.rebuildDerivedCache()
 	if !rep.Valid() {
 		m.toaster.Show(m.tr("无法上传", "Cannot upload"), m.tr(fmt.Sprintf("请先修复 %d 个校验问题。", len(rep.Issues)), fmt.Sprintf("Fix %d validation issue(s) first.", len(rep.Issues))), ui.ToastError)
