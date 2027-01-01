@@ -306,11 +306,16 @@ func (m *Model) renderDetail(t ui.Theme) {
 				if ui.Button(m.tr("保存 workshop.txt", "Save workshop.txt")).Variant(ui.ButtonSecondary).Clicked() {
 					m.saveCurrent()
 				}
+				alreadyQueued := m.isFolderActiveInQueue(it.FolderPath)
 				btnLabel := m.tr("更新并上传到创意工坊", "Update & Upload to Workshop")
-				if strings.TrimSpace(m.editID) == "" {
+				if alreadyQueued {
+					btnLabel = m.tr("已在上传队列中", "Already in Queue")
+				} else if m.uploading {
+					btnLabel = m.tr("加入上传队列", "Add to Upload Queue")
+				} else if strings.TrimSpace(m.editID) == "" {
 					btnLabel = m.tr("新建并上传到创意工坊", "Create & Upload to Workshop")
 				}
-				if ui.Button(btnLabel).Variant(ui.ButtonPrimary).Disabled(m.uploading).Clicked() {
+				if ui.Button(btnLabel).Variant(ui.ButtonPrimary).Disabled(alreadyQueued).Clicked() {
 					m.openConfirmUpload()
 				}
 			})
@@ -699,12 +704,22 @@ func (m *Model) renderConfirmModal(t ui.Theme) {
 			if m.cachedLangSummary != "" {
 				ui.Wrap(m.tr("推送语言: ", "Languages: ") + m.cachedLangSummary).FontSize(t.Metrics.FontSizeS).Muted()
 			}
+			if m.uploading {
+				ui.Wrap(m.tr(
+					"当前已有任务正在上传，确认后将自动加入队列尾部按顺序执行。",
+					"Another upload is currently running; this mod will be queued to run next.",
+				)).FontSize(t.Metrics.FontSizeS).Color(t.InfoColor())
+			}
 		})
 	}, func() {
 		if ui.Button(m.tr("取消", "Cancel")).Variant(ui.ButtonDefault).Clicked() {
 			m.showConfirmModal = false
 		}
-		if ui.Button(m.tr("确认上传", "Upload")).Variant(ui.ButtonPrimary).Clicked() {
+		confirmLabel := m.tr("确认上传", "Upload")
+		if m.uploading {
+			confirmLabel = m.tr("加入队列", "Add to Queue")
+		}
+		if ui.Button(confirmLabel).Variant(ui.ButtonPrimary).Clicked() {
 			m.startUpload()
 		}
 	})

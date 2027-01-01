@@ -1303,3 +1303,122 @@ func TestGUIUploadPageLayoutAndAccessibility(t *testing.T) {
 		}
 	}
 }
+
+func TestGUIEditorEnqueueWhileUploading(t *testing.T) {
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+
+	wsDir := t.TempDir()
+	alpha, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "QueueAlpha", ModID: "QueueAlpha",
+		Title: "Queue Alpha", Description: "Alpha", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha.ID = "4000000001"
+	if err := workshop.WriteWorkshopTxt(alpha); err != nil {
+		t.Fatal(err)
+	}
+	beta, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "QueueBeta", ModID: "QueueBeta",
+		Title: "Queue Beta", Description: "Beta", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta.ID = "4000000002"
+	if err := workshop.WriteWorkshopTxt(beta); err != nil {
+		t.Fatal(err)
+	}
+
+	bp := &batchFakePublisher{
+		gateID:      4000000001,
+		gateStarted: make(chan struct{}),
+		gateRelease: make(chan struct{}),
+	}
+	m := NewModel(Options{
+		WorkshopDir: wsDir,
+		UILang:      "zh",
+		OpenPublisher: func(string) (steamugc.Publisher, error) {
+			bp.openCalls++
+			return bp, nil
+		},
+	})
+	d := openTestDriver(t, m)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start uploading QueueAlpha from Mod Editor.
+	clickLabel(t, d, "QueueAlpha")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, "更新并上传到创意工坊")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, "确认上传")
+	<-bp.gateStarted
+	m.OnWake()
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	// On QueueAlpha itself, the button must show "已在上传队列中".
+	foundAlreadyQueued := false
+	for _, h := range d.Snapshot().Hits {
+		if h.Label == "已在上传队列中" {
+			foundAlreadyQueued = true
+			break
+		}
+	}
+	if !foundAlreadyQueued {
+		t.Fatalf("expected button %q while QueueAlpha is active in queue", "已在上传队列中")
+	}
+
+	// Switch to QueueBeta: button must become "加入上传队列" and append to the active queue.
+	clickLabel(t, d, "QueueBeta")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, "加入上传队列")
+	if !m.showConfirmModal {
+		t.Fatalf("expected confirm modal open for QueueBeta")
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, "加入队列")
+
+	if len(m.uploadJobs) != 2 || m.uploadJobs[1].status != jobQueued {
+		t.Fatalf("expected 2 jobs with QueueBeta queued, got len=%d status=%v", len(m.uploadJobs), m.uploadJobs[1].status)
+	}
+
+	close(bp.gateRelease)
+	for i := 0; i < 150; i++ {
+		m.OnWake()
+		if !m.uploading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.uploading {
+		t.Fatalf("expected upload queue to finish")
+	}
+	if bp.openCalls != 1 {
+		t.Fatalf("expected 1 shared Steamworks session, got %d", bp.openCalls)
+	}
+	if m.cachedQueue.succeeded != 2 {
+		t.Fatalf("expected 2 succeeded jobs, got %+v", m.cachedQueue)
+	}
+	if len(bp.submittedIDs) != 2 || bp.submittedIDs[0] != 4000000001 || bp.submittedIDs[1] != 4000000002 {
+		t.Fatalf("unexpected submission order: %v", bp.submittedIDs)
+	}
+	savedAlpha, _ := workshop.ReadWorkshopTxt(alpha.FolderPath)
+	savedBeta, _ := workshop.ReadWorkshopTxt(beta.FolderPath)
+	if savedAlpha.ID != "4000000001" || savedBeta.ID != "4000000002" {
+		t.Fatalf("unexpected saved IDs: alpha=%q beta=%q", savedAlpha.ID, savedBeta.ID)
+	}
+}

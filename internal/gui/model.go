@@ -1201,7 +1201,7 @@ func (m *Model) createNewMod() {
 
 func (m *Model) openConfirmUpload() {
 	it := m.selectedItem()
-	if it == nil || m.uploading {
+	if it == nil || m.isFolderActiveInQueue(it.FolderPath) {
 		return
 	}
 	if !m.saveCurrent() {
@@ -1233,7 +1233,7 @@ func (m *Model) openConfirmUpload() {
 
 func (m *Model) startUpload() {
 	it := m.selectedItem()
-	if it == nil || m.uploading {
+	if it == nil || m.isFolderActiveInQueue(it.FolderPath) {
 		return
 	}
 	// Snapshot everything on the window thread before enqueueing the job.
@@ -1396,8 +1396,10 @@ func (m *Model) OnWake() bool {
 				}
 
 			case eventWorkerStopped:
-				m.uploading = false
-				m.uploadingFolder = ""
+				if !m.hasActiveUploadJobs() {
+					m.uploading = false
+					m.uploadingFolder = ""
+				}
 				if m.activeRunBatch {
 					msg := m.tr(
 						fmt.Sprintf("成功 %d 个，失败 %d 个，取消 %d 个。", len(m.activeRunSucceeded), m.activeRunFailed, m.activeRunCancelled),

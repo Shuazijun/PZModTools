@@ -135,6 +135,24 @@ func (m *Model) findUploadJob(jobID int) *uploadJob {
 	return nil
 }
 
+func (m *Model) isFolderActiveInQueue(folderPath string) bool {
+	for _, j := range m.uploadJobs {
+		if j.folderPath == folderPath && (j.status == jobQueued || j.status == jobUploading) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) hasActiveUploadJobs() bool {
+	for _, j := range m.uploadJobs {
+		if j.status == jobQueued || j.status == jobUploading {
+			return true
+		}
+	}
+	return false
+}
+
 func (m *Model) toggleBatchSelect(folderPath string, on bool) {
 	if m.batchSelected == nil {
 		m.batchSelected = make(map[string]bool)
@@ -247,9 +265,13 @@ func (m *Model) openBatchConfirmModal() {
 	opts := m.currentFilterOptions()
 	var invalidNames []string
 	var dupMsgs []string
+	var alreadyQueuedNames []string
 	seenIDs := make(map[string]string, len(selected))
 
 	for _, it := range selected {
+		if m.isFolderActiveInQueue(it.FolderPath) {
+			alreadyQueuedNames = append(alreadyQueuedNames, it.FolderName)
+		}
 		id := strings.TrimSpace(it.ID)
 		if id != "" {
 			if other := m.findDuplicateIDOwner(it.FolderPath, id); other != "" {
@@ -267,6 +289,15 @@ func (m *Model) openBatchConfirmModal() {
 		}
 	}
 	m.rebuildDerivedCache()
+
+	if len(alreadyQueuedNames) > 0 {
+		m.toaster.Show(
+			m.tr("部分 Mod 已在上传队列中", "Already in upload queue"),
+			strings.Join(alreadyQueuedNames, ", "),
+			ui.ToastWarning,
+		)
+		return
+	}
 
 	if len(dupMsgs) > 0 {
 		m.toaster.Show(
@@ -403,6 +434,13 @@ func (m *Model) enqueueUploadJobs(jobs []*uploadJob, batchMode bool) {
 	} else {
 		m.activeRunBatch = m.activeRunBatch || batchMode || len(jobs) > 1
 		m.uploading = true
+		if !batchMode {
+			m.toaster.Show(
+				m.tr("已加入上传队列", "Added to upload queue"),
+				jobs[0].folderName,
+				ui.ToastInfo,
+			)
+		}
 	}
 
 	m.rebuildQueueCache()
