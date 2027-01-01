@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "pzmodtools": {
+      "command": "C:\\path\\to\\PZModTools.exe",
+      "args": ["mcp"],
+      "env": {
+        "PZ_WORKSHOP_DIR": "C:\\Users\\<YourName>\\Zomboid\\Workshop",
+        "PZ_GAME_DIR": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\ProjectZomboid"
+      }
+    }
+  }
+}

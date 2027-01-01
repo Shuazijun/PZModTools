@@ -1,0 +1,12 @@
+# Build artifacts
+*.exe
+*.dll
+*.test
+*.out
+tmp-*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
