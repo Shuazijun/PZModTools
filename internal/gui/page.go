@@ -212,8 +212,7 @@ func (m *Model) renderSyncCard(t ui.Theme, it *workshop.Item) {
 		}
 		if len(m.cachedSyncDiffs) > 0 {
 			ui.Column().FillWidth().Pad(12).Gap(4).Background(t.Muted).Radius(t.Metrics.RadiusControl).Children(func() {
-				for i, line := range m.cachedSyncDiffs {
-					ui.KeyInt(i)
+				for _, line := range m.cachedSyncDiffs {
 					c := t.Foreground
 					switch line.kind {
 					case '+':

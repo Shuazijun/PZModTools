@@ -204,6 +204,11 @@ func (m *Model) toggleUILang(persist bool) {
 	for _, it := range m.items {
 		m.reports[it.FolderPath] = workshop.ValidateWithFilter(it, opts)
 	}
+	for _, rep := range m.syncReports {
+		if rep != nil {
+			rep.Summary = rep.FormatSummary(m.uiLang)
+		}
+	}
 	m.rebuildDerivedCache()
 	m.rebuildSidebarSyncCache()
 }
@@ -695,14 +700,15 @@ func (m *Model) saveWorkshopIgnore() bool {
 }
 
 func (m *Model) fillSampleWorkshopIgnore() {
+	sample := workshop.SampleWorkshopIgnoreFor(m.uiLang)
 	if strings.TrimSpace(m.editIgnoreText) == "" {
-		m.editIgnoreText = workshop.SampleWorkshopIgnore
+		m.editIgnoreText = sample
 	} else {
 		sep := "\n"
 		if !strings.HasSuffix(m.editIgnoreText, "\n") {
 			sep = "\n\n"
 		}
-		m.editIgnoreText += sep + workshop.SampleWorkshopIgnore
+		m.editIgnoreText += sep + sample
 	}
 	m.ignoreDirty = true
 	m.rebuildFilterCacheForSelected()
@@ -798,7 +804,7 @@ func (m *Model) rebuildSyncCacheForSelected() {
 	m.cachedSyncHasData = true
 	m.cachedSyncStatus = rep.Status
 	m.cachedSyncBadge = m.syncBadgeLabel(rep)
-	m.cachedSyncSummary = rep.Summary
+	m.cachedSyncSummary = rep.FormatSummary(m.uiLang)
 
 	var metaParts []string
 	if rep.HasOnline && rep.OnlineTimeUpdated > 0 {

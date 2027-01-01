@@ -292,6 +292,19 @@ func TestCheckSyncBatchStatuses(t *testing.T) {
 	if !strings.Contains(zhRep.Summary, "尚未绑定") {
 		t.Errorf("expected Chinese summary, got %q", zhRep.Summary)
 	}
+
+	// Verify FormatSummary renders independently of uilang.Current().
+	dirty := reps[dirtyItem.FolderPath]
+	uilang.Set(uilang.ZH)
+	enFormatted := dirty.FormatSummary(uilang.EN)
+	if !strings.Contains(enFormatted, "Unpushed changes:") || strings.Contains(enFormatted, "有未推送改动") {
+		t.Errorf("expected English FormatSummary while active lang is ZH, got %q", enFormatted)
+	}
+	uilang.Set(uilang.EN)
+	zhFormatted := dirty.FormatSummary(uilang.ZH)
+	if !strings.Contains(zhFormatted, "有未推送改动：") || strings.Contains(zhFormatted, "Unpushed changes") {
+		t.Errorf("expected Chinese FormatSummary while active lang is EN, got %q", zhFormatted)
+	}
 }
 
 func copyTree(t *testing.T, src, dst string) {

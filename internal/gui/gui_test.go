@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -665,10 +666,26 @@ func TestGUILanguageSwitchAndByteLimits(t *testing.T) {
 		t.Fatalf("expected BBCode warning for [color] and [hr]")
 	}
 
+	// Seed a cached sync report baked in ZH before switching to EN.
+	syncRep := &workshop.SyncReport{
+		FolderName:    it.FolderName,
+		WorkshopID:    it.ID,
+		Status:        workshop.SyncOutOfSync,
+		HasLocalCache: true,
+		AddedFiles:    []string{"a.lua"},
+		ModifiedFiles: []string{"b.lua"},
+	}
+	syncRep.Summary = syncRep.FormatSummary(uilang.ZH)
+	m.syncReports[it.FolderPath] = syncRep
+	m.rebuildDerivedCache()
+
 	// Switch to English via top-bar button and verify English labels + byte warning flags.
 	clickLabel(t, d, "EN")
 	if err := d.Paint(); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(m.cachedSyncSummary, "Unpushed changes:") || !strings.Contains(m.cachedSyncSummary, "added 1") || strings.Contains(m.cachedSyncSummary, "有未推送改动") {
+		t.Fatalf("expected English sync summary after switching to EN, got %q", m.cachedSyncSummary)
 	}
 	foundENBtn := false
 	for _, h := range d.Snapshot().Hits {
@@ -679,6 +696,13 @@ func TestGUILanguageSwitchAndByteLimits(t *testing.T) {
 	}
 	if !foundENBtn {
 		t.Fatalf("expected English upload button after switching to EN")
+	}
+
+	// Sample .workshopignore template should match active English UI language.
+	m.editIgnoreText = ""
+	m.fillSampleWorkshopIgnore()
+	if !strings.Contains(m.editIgnoreText, "One rule per line") || strings.Contains(m.editIgnoreText, "每行一条规则") {
+		t.Fatalf("expected English .workshopignore template, got %q", m.editIgnoreText)
 	}
 
 	// Check UTF-8 byte-limit indicators.
@@ -696,5 +720,8 @@ func TestGUILanguageSwitchAndByteLimits(t *testing.T) {
 	}
 	if m.uiLang != uilang.ZH {
 		t.Fatalf("expected uiLang=ZH after clicking 中文, got %q", m.uiLang)
+	}
+	if !strings.Contains(m.cachedSyncSummary, "有未推送改动：") || !strings.Contains(m.cachedSyncSummary, "新增 1") {
+		t.Fatalf("expected Chinese sync summary after switching back to ZH, got %q", m.cachedSyncSummary)
 	}
 }

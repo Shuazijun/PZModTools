@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"pzmodtools/internal/uilang"
 )
 
 // IgnoreFileName is the ignore file name compatible with ZBetterWorkshopUpload.
@@ -51,9 +53,39 @@ docs/
 TODO.md
 README.md
 
-# 反选示例（保留某个必须上传的文件）
+// 反选示例（保留某个必须上传的文件）
 # !important.log
 `
+
+// SampleWorkshopIgnoreEN is the English .workshopignore template for the GUI editor.
+const SampleWorkshopIgnoreEN = `# One rule per line; supports * / ? / ** globs, trailing / for directories, and ! negations
+# Excluded by default: .workshopignore, .DS_Store, .git*, .gradle, .idea, .vscode, *.log, *.tmp, *.swp, Thumbs.db, tmp
+
+# Common dev/build clutter
+*.bak
+*.orig
+*.zip
+*.psd
+*.aseprite
+__pycache__/
+node_modules/
+
+# Docs or local notes
+docs/
+TODO.md
+README.md
+
+# Negation example (keep a required file)
+# !important.log
+`
+
+// SampleWorkshopIgnoreFor returns the localized .workshopignore template for lang.
+func SampleWorkshopIgnoreFor(lang uilang.Lang) string {
+	if lang == uilang.EN {
+		return SampleWorkshopIgnoreEN
+	}
+	return SampleWorkshopIgnore
+}
 
 // FilterOptions controls automatic exclusion of development/junk files under Contents/.
 type FilterOptions struct {
