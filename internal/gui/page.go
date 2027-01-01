@@ -479,8 +479,7 @@ func (m *Model) renderDetail(t ui.Theme) {
 					if len(m.cachedIssueLines) == 0 {
 						ui.Text(m.tr("所有原版 SteamWorkshopItem 校验规则均已通过。", "All SteamWorkshopItem validation rules and UTF-8 byte limits passed.")).FontSize(t.Metrics.FontSizeS).Color(t.Success)
 					} else {
-						for i, line := range m.cachedIssueLines {
-							ui.KeyInt(i)
+						for _, line := range m.cachedIssueLines {
 							ui.Wrap(line).FontSize(t.Metrics.FontSizeS).Color(t.Danger)
 						}
 					}
@@ -605,8 +604,7 @@ func (m *Model) renderFilterCard(t ui.Theme) {
 		if len(m.cachedExcludedLines) > 0 {
 			ui.Column().FillWidth().Pad(12).Gap(4).Background(t.Muted).Radius(t.Metrics.RadiusControl).Children(func() {
 				ui.Text(m.tr("本次上传将被跳过的路径：", "Paths skipped on upload:")).FontSize(t.Metrics.FontSizeS).Weight(ui.WeightMedium).Muted()
-				for i, line := range m.cachedExcludedLines {
-					ui.KeyInt(i)
+				for _, line := range m.cachedExcludedLines {
 					ui.Wrap("- " + line).FontSize(t.Metrics.FontSizeS).Muted()
 				}
 				if m.cachedExcludedMore != "" {
