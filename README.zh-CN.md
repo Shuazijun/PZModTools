@@ -21,6 +21,7 @@ Project Zomboid（Build 42）创意工坊独立管理工具：**GUI + CLI + MCP 
 - **在线与本地缓存版本核对（`sync`）**：自动查询 Steam Web API（`GetPublishedFileDetails`）并结合本机 Steam 订阅缓存（`appworkshop_108600.acf` + `content/108600/<ID>` SHA-256 哈希比对），精确列出新增（`+`）、修改（`~`）、删除（`-`）文件及标题/简介/标签差异。
 - **预览图处理**：支持一键生成 `512x512` 默认预览图，或将任意 PNG/JPEG 自动居中裁剪并缩放为 `512x512` PNG（校验体积 `<= 1,024,000` 字节）。
 - **直连本机 Steam 上传**：无需账号密码/令牌，仅在上传期间初始化 Steamworks，完成后立即 `Shutdown`。
+- **批量上传与独立上传进度队列**：内置独立的**批量上传与进度**页面，支持一键勾选待推送/全部有效 Mod，上传前自动拦截重复 Workshop ID 与未通过校验的项，复用同一个 Steamworks 会话按顺序逐个上传，实时展示每个 Mod 的状态、字节进度与耗时，支持停止队列、重试失败项、清空已完成，并从结构上确保任务严格绑定各自目录与 ID、杜绝跨 Mod 串 ID。
 - **AI 原生 CLI 与 MCP Server**：内置纯 Go **MCP stdio Server**（9 个结构化工具），所有 CLI 子命令支持统一 `--json` 输出。详见 [docs/MCP.zh-CN.md](docs/MCP.zh-CN.md)（[English Docs](docs/MCP.md)）。
 
 ---

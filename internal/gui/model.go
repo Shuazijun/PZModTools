@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,21 +28,6 @@ type Options struct {
 	AutoSync         bool
 	UILang           string
 	OpenPublisher    func(dllPath string) (steamugc.Publisher, error)
-}
-
-type uploadSnapshot struct {
-	folderPath string
-	folderName string
-	active     bool
-	done       bool
-	status     string
-	processed  uint64
-	total      uint64
-	newID      string
-	createdNew bool
-	resultURL  string
-	errMsg     string
-	needsEULA  bool
 }
 
 type syncSnapshot struct {
@@ -151,7 +135,22 @@ type Model struct {
 	showPreviewModal bool
 	previewSrcPath   string
 
-	showConfirmModal bool
+	showConfirmModal      bool
+	showBatchConfirmModal bool
+
+	// View navigation and unified sequential upload queue (window thread owned)
+	activeView          activeView
+	batchSelected       map[string]bool
+	batchSearchQuery    string
+	batchChangeNote     string
+	batchPreflightItems []*workshop.Item
+	uploadJobs          []*uploadJob
+	nextJobID           int
+	cachedQueue         queueSummaryCache
+	activeRunBatch      bool
+	activeRunSucceeded  []string
+	activeRunFailed     int
+	activeRunCancelled  int
 
 	// Active upload state mirrored onto the window thread in OnWake
 	uploading       bool
@@ -166,9 +165,13 @@ type Model struct {
 	syncing bool
 
 	// Background synchronization
-	mu          sync.Mutex
-	pending     *uploadSnapshot
-	pendingSync *syncSnapshot
+	mu             sync.Mutex
+	pendingEvents  []uploadEvent
+	queuedPayloads []*uploadJobPayload
+	workerRunning  bool
+	stopRequested  bool
+	cancelWorker   context.CancelFunc
+	pendingSync    *syncSnapshot
 
 	toaster ui.Toaster
 }
@@ -215,6 +218,7 @@ func (m *Model) toggleUILang(persist bool) {
 	}
 	m.rebuildDerivedCache()
 	m.rebuildSidebarSyncCache()
+	m.rebuildQueueCache()
 }
 
 // NewModel initializes the GUI model and scans workshopDir.
@@ -253,6 +257,7 @@ func NewModel(opts Options) *Model {
 		reports:           make(map[string]*workshop.ValidationReport),
 		syncReports:       make(map[string]*workshop.SyncReport),
 		cachedSidebarSync: make(map[string]sidebarSyncInfo),
+		batchSelected:     make(map[string]bool),
 		selectedIdx:       -1,
 		theme:             ui.LightTheme(),
 		newVersion:        "42.0.0",
@@ -307,6 +312,18 @@ func (m *Model) refresh(selectFolder string) {
 	}
 	m.selectIndex(idx, true)
 	m.rebuildSidebarSyncCache()
+	if len(m.batchSelected) > 0 {
+		present := make(map[string]bool, len(m.items))
+		for _, it := range m.items {
+			present[it.FolderPath] = true
+		}
+		for k := range m.batchSelected {
+			if !present[k] {
+				delete(m.batchSelected, k)
+			}
+		}
+	}
+	m.rebuildQueueCache()
 }
 
 func (m *Model) selectIndex(idx int, force bool) {
@@ -958,18 +975,29 @@ func formatUnixTime(ts int64) string {
 // StartSyncCheck runs a background check comparing local mods against Steam Web API and local cache.
 // If targetFolder is empty, all scanned mods are checked; otherwise only the matching folder.
 func (m *Model) StartSyncCheck(targetFolder string, manual bool) {
+	if targetFolder == "" {
+		m.startSyncCheckFolders(nil, manual)
+		return
+	}
+	m.startSyncCheckFolders([]string{targetFolder}, manual)
+}
+
+func (m *Model) startSyncCheckFolders(folders []string, manual bool) {
 	if m.syncing {
 		return
 	}
+	filterSet := make(map[string]bool, len(folders))
+	for _, f := range folders {
+		if f != "" {
+			filterSet[f] = true
+		}
+	}
 	var targets []*workshop.Item
 	for _, it := range m.items {
-		if targetFolder != "" && it.FolderPath != targetFolder && it.FolderName != targetFolder {
+		if len(filterSet) > 0 && !filterSet[it.FolderPath] && !filterSet[it.FolderName] {
 			continue
 		}
-		cp := *it
-		cp.Tags = append([]string(nil), it.Tags...)
-		cp.ModIDs = append([]string(nil), it.ModIDs...)
-		cp.MapFolders = append([]string(nil), it.MapFolders...)
+		cp := cloneWorkshopItem(it)
 		targets = append(targets, &cp)
 	}
 	if len(targets) == 0 {
@@ -1208,209 +1236,18 @@ func (m *Model) startUpload() {
 	if it == nil || m.uploading {
 		return
 	}
-	// Snapshot everything on the window thread before spawning the worker.
-	snapshotItem := *it
-	snapshotItem.Tags = append([]string(nil), it.Tags...)
-	snapshotItem.ModIDs = append([]string(nil), it.ModIDs...)
-	snapshotItem.MapFolders = append([]string(nil), it.MapFolders...)
-	changeNote := m.editChangeNote
-	filterOpts := m.currentFilterOptions()
-	i18nSnap := m.currentWorkshopI18n().Clone()
-	dllPath := m.steamDLL
-	if dllPath == "" && m.gameDir != "" {
-		dllPath = workshop.DetectSteamDLL("", m.gameDir)
-	}
-	openPub := m.openPublisher
-
+	// Snapshot everything on the window thread before enqueueing the job.
+	job := m.newUploadJob(it, m.editChangeNote, m.currentFilterOptions(), m.currentWorkshopI18n())
 	m.showConfirmModal = false
-	m.uploading = true
-	m.uploadingFolder = it.FolderName
-	m.uploadStatus = m.tr("正在准备上传内容...", "Preparing upload...")
-	m.uploadProcessed = 0
-	m.uploadTotal = 0
 	m.lastUploadErr = ""
-
-	go m.runUploadWorker(snapshotItem, changeNote, dllPath, filterOpts, i18nSnap, openPub)
+	m.enqueueUploadJobs([]*uploadJob{job}, false)
 }
 
-func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, filterOpts workshop.FilterOptions, i18n *workshop.WorkshopI18n, openPub func(string) (steamugc.Publisher, error)) {
-	createdNew := false
-	publish := func(s uploadSnapshot) {
-		s.folderPath = item.FolderPath
-		s.folderName = item.FolderName
-		if s.newID != "" && createdNew {
-			s.createdNew = true
-		}
-		m.mu.Lock()
-		cp := s
-		m.pending = &cp
-		m.mu.Unlock()
-		if m.invalidator != nil {
-			m.invalidator.Invalidate()
-		}
-	}
-
-	pub, err := openPub(dllPath)
-	if err != nil {
-		publish(uploadSnapshot{done: true, errMsg: uilang.Pick("连接 Steamworks 失败: ", "Failed to connect to Steamworks: ") + err.Error()})
-		return
-	}
-	defer func() { _ = pub.Close() }()
-
-	ctx := context.Background()
-	var pubID uint64
-	if item.ID == "" {
-		publish(uploadSnapshot{active: true, status: uilang.Pick("正在创建新创意工坊物品...", "Creating new Workshop item...")})
-		newID, needsLegal, err := pub.CreateItem(ctx)
-		if err != nil {
-			publish(uploadSnapshot{done: true, errMsg: uilang.Pick("创建失败: ", "Create failed: ") + err.Error(), needsEULA: needsLegal})
-			return
-		}
-		item.ID = strconv.FormatUint(newID, 10)
-		pubID = newID
-		createdNew = true
-		_ = workshop.WriteWorkshopTxt(&item)
-		publish(uploadSnapshot{active: true, status: uilang.Pick("已获取 Workshop ID: ", "Assigned Workshop ID: ") + item.ID, newID: item.ID, needsEULA: needsLegal})
-	} else {
-		pubID, err = workshop.ParseSteamID(item.ID)
-		if err != nil {
-			publish(uploadSnapshot{done: true, errMsg: err.Error()})
-			return
-		}
-	}
-
-	vis := workshop.VisibilityToInt(item.Visibility)
-	if item.Title == "Mod Template" {
-		vis = 2
-	}
-
-	uploadDir, plan, cleanup, err := workshop.PrepareFilteredUploadDir(&item, filterOpts)
-	if err != nil {
-		errSnap := uploadSnapshot{done: true, errMsg: uilang.Pick("过滤上传文件失败: ", "Failed to filter upload files: ") + err.Error()}
-		if createdNew {
-			errSnap.newID = item.ID
-		}
-		publish(errSnap)
-		return
-	}
-	defer cleanup()
-	if plan != nil && len(plan.ExcludedFiles) > 0 {
-		s := uploadSnapshot{
-			active: true,
-			status: uilang.Pick(
-				fmt.Sprintf("已过滤 %d 项残留文件，正在上传...", len(plan.ExcludedFiles)),
-				fmt.Sprintf("Filtered %d item(s), uploading...", len(plan.ExcludedFiles)),
-			),
-		}
-		if createdNew {
-			s.newID = item.ID
-		}
-		publish(s)
-	}
-
-	defaultLang := "english"
-	if i18n != nil && strings.TrimSpace(i18n.DefaultLanguage) != "" {
-		defaultLang = i18n.DefaultLanguage
-	}
-	req := steamugc.UploadRequest{
-		PublishedFileID: pubID,
-		Language:        defaultLang,
-		Title:           item.Title,
-		Description:     item.SubmitDescription(),
-		Visibility:      vis,
-		Tags:            item.Tags,
-		ContentDir:      uploadDir,
-		PreviewFile:     item.PreviewImage(),
-		ChangeNote:      changeNote,
-	}
-
-	res, err := pub.SubmitUpdate(ctx, req, func(p steamugc.UploadProgress) {
-		s := uploadSnapshot{
-			active:    true,
-			status:    p.StatusText,
-			processed: p.Processed,
-			total:     p.Total,
-		}
-		if createdNew {
-			s.newID = item.ID
-		}
-		publish(s)
-	})
-	if err != nil {
-		s := uploadSnapshot{done: true, errMsg: err.Error(), needsEULA: res.NeedsLegalAgreement}
-		if createdNew {
-			s.newID = item.ID
-		}
-		publish(s)
-		return
-	}
-	finalID := strconv.FormatUint(res.PublishedFileID, 10)
-	needsEULA := res.NeedsLegalAgreement
-
-	extraLangs := i18n.OrderedLanguages()
-	for idx, lang := range extraLangs {
-		s := uploadSnapshot{
-			active: true,
-			status: uilang.Pick(
-				fmt.Sprintf("正在推送多语言元数据 [%s] (%d/%d)...", lang, idx+1, len(extraLangs)),
-				fmt.Sprintf("Pushing localized metadata [%s] (%d/%d)...", lang, idx+1, len(extraLangs)),
-			),
-			processed: 100,
-			total:     100,
-		}
-		if createdNew {
-			s.newID = finalID
-		}
-		publish(s)
-		loc := i18n.Translations[lang]
-		locTitle := loc.Title
-		if strings.TrimSpace(locTitle) == "" {
-			locTitle = item.Title
-		}
-		locDesc := item.SubmitDescription()
-		if strings.TrimSpace(loc.Description) != "" {
-			locDesc = item.SubmitDescriptionFor(loc.Description)
-		}
-		locRes, locErr := pub.SubmitUpdate(ctx, steamugc.UploadRequest{
-			PublishedFileID: res.PublishedFileID,
-			Language:        lang,
-			MetadataOnly:    true,
-			Title:           locTitle,
-			Description:     locDesc,
-		}, nil)
-		if locErr != nil {
-			s := uploadSnapshot{done: true, errMsg: uilang.Pick(
-				fmt.Sprintf("主内容已上传，但推送语言 %s 失败: %v", lang, locErr),
-				fmt.Sprintf("Primary content uploaded, but pushing language %s failed: %v", lang, locErr),
-			), needsEULA: needsEULA || locRes.NeedsLegalAgreement}
-			if createdNew {
-				s.newID = finalID
-			}
-			publish(s)
-			return
-		}
-		needsEULA = needsEULA || locRes.NeedsLegalAgreement
-	}
-
-	doneSnap := uploadSnapshot{
-		done:      true,
-		status:    uilang.Pick("上传完成", "Upload complete"),
-		processed: 100,
-		total:     100,
-		resultURL: "https://steamcommunity.com/sharedfiles/filedetails/?id=" + finalID,
-		needsEULA: needsEULA,
-	}
-	if createdNew {
-		doneSnap.newID = finalID
-	}
-	publish(doneSnap)
-}
-
-// OnWake applies background upload and sync snapshots on the window thread.
+// OnWake applies background upload queue and sync snapshots on the window thread.
 func (m *Model) OnWake() bool {
 	m.mu.Lock()
-	snap := m.pending
-	m.pending = nil
+	events := m.pendingEvents
+	m.pendingEvents = nil
 	syncSnap := m.pendingSync
 	m.pendingSync = nil
 	m.mu.Unlock()
@@ -1444,51 +1281,148 @@ func (m *Model) OnWake() bool {
 		}
 	}
 
-	if snap != nil {
+	if len(events) > 0 {
 		changed = true
-		targetItem := m.findItemByPath(snap.folderPath)
-		if snap.createdNew && snap.newID != "" {
-			if targetItem != nil {
-				targetItem.ID = snap.newID
-			}
-			if m.loadedFolder == snap.folderPath {
-				m.editID = snap.newID
-			}
-		}
-		sameSelection := m.loadedFolder == snap.folderPath
-		if snap.done {
-			m.uploading = false
-			m.uploadingFolder = ""
-			if snap.errMsg != "" {
-				m.uploadStatus = m.tr("上传失败", "Upload failed")
-				if sameSelection {
-					m.lastUploadErr = snap.errMsg
+		for _, ev := range events {
+			job := m.findUploadJob(ev.jobID)
+			applyCreatedID := func() {
+				if !ev.createdNew || ev.newID == "" {
+					return
 				}
-				m.toaster.Show(m.tr("上传失败", "Upload failed"), snap.folderName+": "+snap.errMsg, ui.ToastError)
-			} else {
-				m.uploadStatus = snap.status
-				m.uploadProcessed = snap.processed
-				m.uploadTotal = snap.total
-				if sameSelection {
-					m.lastUploadURL = snap.resultURL
-					m.lastUploadErr = ""
+				if targetItem := m.findItemByPath(ev.folderPath); targetItem != nil {
+					targetItem.ID = ev.newID
+				}
+				if m.loadedFolder == ev.folderPath {
+					m.editID = ev.newID
 					m.rebuildDerivedCache()
 				}
-				if snap.needsEULA {
-					m.toaster.Show(m.tr("上传成功（需同意协议）", "Uploaded (EULA required)"), snap.folderName+": "+m.tr("请在 Steam 中接受创意工坊法律协议。", "Please accept the Steam Workshop Subscriber Agreement in Steam."), ui.ToastWarning)
-				} else {
-					m.toaster.Show(m.tr("上传成功", "Upload succeeded"), snap.folderName+" · "+snap.resultURL, ui.ToastSuccess)
+				if job != nil {
+					job.workshopID = ev.newID
+					job.createdNew = true
+					job.item.ID = ev.newID
 				}
-				if snap.folderPath != "" {
-					m.StartSyncCheck(snap.folderPath, false)
-				}
+				m.rebuildSidebarSyncCache()
 			}
-		} else {
-			m.uploading = true
-			m.uploadStatus = snap.status
-			m.uploadProcessed = snap.processed
-			m.uploadTotal = snap.total
+
+			switch ev.kind {
+			case eventJobStarted:
+				if job != nil {
+					job.status = jobUploading
+					job.startedAt = ev.ts
+					job.statusText = ev.statusText
+				}
+				m.uploading = true
+				m.uploadingFolder = ev.folderName
+				m.uploadStatus = ev.statusText
+				m.uploadProcessed = 0
+				m.uploadTotal = 0
+
+			case eventJobCreatedID:
+				applyCreatedID()
+				if job != nil {
+					job.statusText = ev.statusText
+					job.needsEULA = job.needsEULA || ev.needsEULA
+				}
+				m.uploading = true
+				m.uploadingFolder = ev.folderName
+				m.uploadStatus = ev.statusText
+
+			case eventJobProgress:
+				applyCreatedID()
+				if job != nil {
+					job.status = jobUploading
+					job.statusText = ev.statusText
+					job.processed = ev.processed
+					job.total = ev.total
+					if ev.excludedCount > 0 {
+						job.excludedCount = ev.excludedCount
+					}
+				}
+				m.uploading = true
+				m.uploadingFolder = ev.folderName
+				m.uploadStatus = ev.statusText
+				m.uploadProcessed = ev.processed
+				m.uploadTotal = ev.total
+
+			case eventJobDone:
+				applyCreatedID()
+				if job != nil {
+					job.status = ev.status
+					job.statusText = ev.statusText
+					job.processed = ev.processed
+					job.total = ev.total
+					job.resultURL = ev.resultURL
+					job.errMsg = ev.errMsg
+					job.needsEULA = job.needsEULA || ev.needsEULA
+					job.finishedAt = ev.ts
+					if ev.excludedCount > 0 {
+						job.excludedCount = ev.excludedCount
+					}
+				}
+				sameSelection := m.loadedFolder == ev.folderPath
+				switch ev.status {
+				case jobSucceeded:
+					m.activeRunSucceeded = append(m.activeRunSucceeded, ev.folderPath)
+					m.uploadStatus = ev.statusText
+					m.uploadProcessed = ev.processed
+					m.uploadTotal = ev.total
+					if sameSelection {
+						m.lastUploadURL = ev.resultURL
+						m.lastUploadErr = ""
+						m.rebuildDerivedCache()
+					}
+					if !m.activeRunBatch {
+						if ev.needsEULA {
+							m.toaster.Show(m.tr("上传成功（需同意协议）", "Uploaded (EULA required)"), ev.folderName+": "+m.tr("请在 Steam 中接受创意工坊法律协议。", "Please accept the Steam Workshop Subscriber Agreement in Steam."), ui.ToastWarning)
+						} else {
+							m.toaster.Show(m.tr("上传成功", "Upload succeeded"), ev.folderName+" · "+ev.resultURL, ui.ToastSuccess)
+						}
+					}
+				case jobFailed:
+					m.activeRunFailed++
+					m.uploadStatus = m.tr("上传失败", "Upload failed")
+					if sameSelection {
+						m.lastUploadErr = ev.errMsg
+					}
+					if !m.activeRunBatch {
+						m.toaster.Show(m.tr("上传失败", "Upload failed"), ev.folderName+": "+ev.errMsg, ui.ToastError)
+					}
+				case jobCancelled:
+					m.activeRunCancelled++
+					m.uploadStatus = m.tr("已取消", "Cancelled")
+					if !m.activeRunBatch {
+						m.toaster.Show(m.tr("上传已取消", "Upload cancelled"), ev.folderName, ui.ToastWarning)
+					}
+				}
+
+			case eventWorkerStopped:
+				m.uploading = false
+				m.uploadingFolder = ""
+				if m.activeRunBatch {
+					msg := m.tr(
+						fmt.Sprintf("成功 %d 个，失败 %d 个，取消 %d 个。", len(m.activeRunSucceeded), m.activeRunFailed, m.activeRunCancelled),
+						fmt.Sprintf("Succeeded: %d, failed: %d, cancelled: %d.", len(m.activeRunSucceeded), m.activeRunFailed, m.activeRunCancelled),
+					)
+					kind := ui.ToastSuccess
+					if m.activeRunFailed > 0 {
+						kind = ui.ToastError
+					} else if m.activeRunCancelled > 0 {
+						kind = ui.ToastWarning
+					}
+					m.toaster.Show(m.tr("批量上传完成", "Batch upload complete"), msg, kind)
+				}
+				if len(m.activeRunSucceeded) == 1 {
+					m.StartSyncCheck(m.activeRunSucceeded[0], false)
+				} else if len(m.activeRunSucceeded) > 1 {
+					m.startSyncCheckFolders(m.activeRunSucceeded, false)
+				}
+				m.activeRunBatch = false
+				m.activeRunSucceeded = nil
+				m.activeRunFailed = 0
+				m.activeRunCancelled = 0
+			}
 		}
+		m.rebuildQueueCache()
 	}
 
 	return changed

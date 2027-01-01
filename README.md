@@ -21,6 +21,7 @@ Built in pure Go (zero CGO) with a native desktop UI powered by [Viva](https://g
 - **Online & Local Cache Version Diff (`sync`)** — Queries Steam Web API (`GetPublishedFileDetails`) and compares against local Steam Workshop cache (`appworkshop_108600.acf` + `content/108600/<ID>` SHA-256 hashes), reporting added (`+`), modified (`~`), and deleted (`-`) files plus title/description/tag differences.
 - **Preview Image Tools** — One-click `512x512` default preview generation, or center-crop & resize any PNG/JPEG into a validated `512x512` PNG (`<= 1,024,000` bytes).
 - **Direct Steamworks Upload** — Dynamically loads `steam_api64.dll` from your Project Zomboid installation to connect directly to your running local Steam client. No passwords, API keys, or tokens required. Initializes Steamworks only during upload and shuts it down immediately afterward.
+- **Batch Upload & Dedicated Upload Queue** — Dedicated **Batch & Uploads** view lets you select multiple mods (with quick-select for out-of-sync or all valid mods), block duplicate Workshop IDs or validation issues before upload, run all queued jobs sequentially over a single Steamworks session with per-mod progress bars and byte counters, cancel remaining jobs, retry failed/cancelled items, and keep every job strictly bound to its source folder.
 - **AI-Native CLI & MCP Server** — Built-in pure-Go **MCP stdio server** (9 structured tools) and `--json` output across all CLI subcommands. See [docs/MCP.md](docs/MCP.md) ([中文文档](docs/MCP.zh-CN.md)).
 
 ---

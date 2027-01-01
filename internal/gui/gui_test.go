@@ -915,3 +915,391 @@ func TestGUIUploadSwitchSelectionDoesNotCorruptID(t *testing.T) {
 		t.Fatalf("expected ModBeta workshop.txt untouched with ID=1000000002, got %+v err=%v", savedBeta, err)
 	}
 }
+
+type batchFakePublisher struct {
+	openCalls     int
+	failFirstID   uint64
+	failedOnce    bool
+	nextCreatedID uint64
+	submittedIDs  []uint64
+	gateID        uint64
+	gateStarted   chan struct{}
+	gateRelease   chan struct{}
+}
+
+func (b *batchFakePublisher) CreateItem(ctx context.Context) (uint64, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, false, err
+	}
+	return b.nextCreatedID, false, nil
+}
+
+func (b *batchFakePublisher) SubmitUpdate(ctx context.Context, req steamugc.UploadRequest, onProgress func(steamugc.UploadProgress)) (steamugc.UploadResult, error) {
+	if b.gateID != 0 && req.PublishedFileID == b.gateID {
+		if b.gateStarted != nil {
+			close(b.gateStarted)
+			b.gateStarted = nil
+		}
+		if b.gateRelease != nil {
+			select {
+			case <-b.gateRelease:
+			case <-ctx.Done():
+				return steamugc.UploadResult{}, ctx.Err()
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return steamugc.UploadResult{}, err
+	}
+	b.submittedIDs = append(b.submittedIDs, req.PublishedFileID)
+	if onProgress != nil {
+		onProgress(steamugc.UploadProgress{
+			Status:     steamugc.UpdateStatusUploadingContent,
+			StatusText: "Uploading content...",
+			Processed:  512 * 1024,
+			Total:      1024 * 1024,
+		})
+	}
+	if b.failFirstID != 0 && req.PublishedFileID == b.failFirstID && !b.failedOnce {
+		b.failedOnce = true
+		return steamugc.UploadResult{}, context.DeadlineExceeded
+	}
+	return steamugc.UploadResult{PublishedFileID: req.PublishedFileID}, nil
+}
+
+func (b *batchFakePublisher) Close() error { return nil }
+
+func TestGUIBatchUploadSequentialAndRetry(t *testing.T) {
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+
+	wsDir := t.TempDir()
+	alpha, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "BatchAlpha", ModID: "BatchAlpha",
+		Title: "Batch Alpha", Description: "Alpha", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alpha.ID = "1000000011"
+	if err := workshop.WriteWorkshopTxt(alpha); err != nil {
+		t.Fatal(err)
+	}
+	beta, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "BatchBeta", ModID: "BatchBeta",
+		Title: "Batch Beta", Description: "Beta", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta.ID = "1000000012"
+	if err := workshop.WriteWorkshopTxt(beta); err != nil {
+		t.Fatal(err)
+	}
+	gamma, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "BatchGamma", ModID: "BatchGamma",
+		Title: "Batch Gamma", Description: "Gamma", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Invalid mod (missing Contents/workshop.txt)
+	if err := os.MkdirAll(filepath.Join(wsDir, "BatchBroken"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	bp := &batchFakePublisher{
+		failFirstID:   1000000012,
+		nextCreatedID: 9000000099,
+	}
+	m := NewModel(Options{
+		WorkshopDir: wsDir,
+		UILang:      "zh",
+		OpenPublisher: func(string) (steamugc.Publisher, error) {
+			bp.openCalls++
+			return bp, nil
+		},
+	})
+	d := openTestDriver(t, m)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	clickLabel(t, d, "批量上传与进度")
+	if m.activeView != viewUploads {
+		t.Fatalf("expected activeView=viewUploads after clicking nav button")
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	clickLabel(t, d, "勾选全部有效")
+	if m.cachedQueue.selectedCount != 3 {
+		t.Fatalf("expected 3 valid mods selected, got %d", m.cachedQueue.selectedCount)
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	clickLabel(t, d, "批量上传选中项")
+	if !m.showBatchConfirmModal {
+		t.Fatalf("expected batch confirm modal open")
+	}
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+
+	clickLabel(t, d, "确认批量上传")
+	for i := 0; i < 150; i++ {
+		m.OnWake()
+		if !m.uploading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.uploading {
+		t.Fatalf("batch upload did not finish in time")
+	}
+	if bp.openCalls != 1 {
+		t.Fatalf("expected 1 shared Steamworks session, got %d", bp.openCalls)
+	}
+	if m.cachedQueue.succeeded != 2 || m.cachedQueue.failed != 1 {
+		t.Fatalf("unexpected queue counts: %+v", m.cachedQueue)
+	}
+	savedAlpha, _ := workshop.ReadWorkshopTxt(alpha.FolderPath)
+	savedBeta, _ := workshop.ReadWorkshopTxt(beta.FolderPath)
+	savedGamma, _ := workshop.ReadWorkshopTxt(gamma.FolderPath)
+	if savedAlpha.ID != "1000000011" || savedBeta.ID != "1000000012" || savedGamma.ID != "9000000099" {
+		t.Fatalf("ID mismatch after batch: alpha=%q beta=%q gamma=%q", savedAlpha.ID, savedBeta.ID, savedGamma.ID)
+	}
+
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, "重试失败")
+	for i := 0; i < 150; i++ {
+		m.OnWake()
+		if !m.uploading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.uploading {
+		t.Fatalf("retry upload did not finish")
+	}
+	if bp.openCalls != 2 {
+		t.Fatalf("expected 2nd Steamworks session for retry, got %d", bp.openCalls)
+	}
+	if m.cachedQueue.succeeded != 3 || m.cachedQueue.failed != 0 {
+		t.Fatalf("expected all 3 succeeded after retry, got %+v", m.cachedQueue)
+	}
+
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	clickLabel(t, d, "清空已完成")
+	if len(m.uploadJobs) != 0 {
+		t.Fatalf("expected empty queue after clear, got %d", len(m.uploadJobs))
+	}
+}
+
+func TestGUIBatchUploadDuplicateIDBlockedAndCancel(t *testing.T) {
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+
+	wsDir := t.TempDir()
+	a, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "DupA", ModID: "DupA",
+		Title: "Dup A", Description: "A", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ID = "2000000001"
+	if err := workshop.WriteWorkshopTxt(a); err != nil {
+		t.Fatal(err)
+	}
+	b, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "DupB", ModID: "DupB",
+		Title: "Dup B", Description: "B", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ID = "2000000001"
+	if err := workshop.WriteWorkshopTxt(b); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{WorkshopDir: wsDir, UILang: "zh"})
+	_ = openTestDriver(t, m)
+	m.toggleBatchSelect(a.FolderPath, true)
+	m.toggleBatchSelect(b.FolderPath, true)
+	m.openBatchConfirmModal()
+	if m.showBatchConfirmModal {
+		t.Fatalf("expected duplicate IDs to block batch confirmation modal")
+	}
+
+	// Fix DupB ID and add CancelC, then test Stop Queue cancels remaining jobs mid-batch.
+	b.ID = "2000000002"
+	if err := workshop.WriteWorkshopTxt(b); err != nil {
+		t.Fatal(err)
+	}
+	c, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "CancelC", ModID: "CancelC",
+		Title: "Cancel C", Description: "C", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.ID = "2000000003"
+	if err := workshop.WriteWorkshopTxt(c); err != nil {
+		t.Fatal(err)
+	}
+	bp := &batchFakePublisher{
+		gateID:      2000000003,
+		gateStarted: make(chan struct{}),
+		gateRelease: make(chan struct{}),
+	}
+	m.openPublisher = func(string) (steamugc.Publisher, error) { return bp, nil }
+	m.refresh("")
+	m.selectBatchValid()
+	m.openBatchConfirmModal()
+	if !m.showBatchConfirmModal {
+		t.Fatalf("expected batch confirm modal open after fixing duplicate ID")
+	}
+	m.startBatchUpload()
+	<-bp.gateStarted
+
+	m.stopUploadQueue()
+	for i := 0; i < 150; i++ {
+		m.OnWake()
+		if !m.uploading {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if m.uploading {
+		t.Fatalf("expected worker stopped after cancel")
+	}
+	if m.cachedQueue.cancelled != 3 {
+		t.Fatalf("expected all 3 jobs cancelled, got %+v", m.cachedQueue)
+	}
+}
+
+func TestGUIUploadPageLayoutAndAccessibility(t *testing.T) {
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+
+	wsDir := t.TempDir()
+	a, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "LayoutModA", ModID: "LayoutModA",
+		Title: "Layout Mod A", Description: "A", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.ID = "3000000001"
+	if err := workshop.WriteWorkshopTxt(a); err != nil {
+		t.Fatal(err)
+	}
+	b, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir, FolderName: "LayoutModB", ModID: "LayoutModB",
+		Title: "Layout Mod B", Description: "B", Tags: []string{"Build 42"}, Visibility: "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.ID = "3000000002"
+	if err := workshop.WriteWorkshopTxt(b); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{WorkshopDir: wsDir, UILang: "zh"})
+	inv := new(app.Invalidator)
+	m.SetInvalidator(inv)
+	page := ui.NewPage(ui.PageConfig{
+		View:        m.Page,
+		Theme:       &m.theme,
+		Invalidator: inv,
+	})
+	m.page = page
+	cfg := app.Config{
+		Title:       "PZModTools Upload Page Layout Test",
+		Width:       1140,
+		Height:      780,
+		Invalidator: inv,
+		OnWake:      func() { m.OnWake() },
+	}
+	page.Init(cfg.Tree)
+	attached := ui.Host{
+		Tree: cfg.Tree, Paint: cfg.Paint, TextInput: cfg.TextInput,
+		OnScroll: cfg.OnScroll, OnKey: cfg.OnKey, OnShortcut: cfg.OnShortcut, OnPointer: cfg.OnPointer,
+		OnFileDrop: cfg.OnFileDrop,
+	}
+	page.Attach(&attached)
+	cfg.Tree, cfg.Paint, cfg.TextInput = attached.Tree, attached.Paint, attached.TextInput
+	cfg.OnScroll, cfg.OnKey, cfg.OnShortcut, cfg.OnPointer = attached.OnScroll, attached.OnKey, attached.OnShortcut, attached.OnPointer
+	cfg.OnFileDrop = attached.OnFileDrop
+
+	sess, err := headless.Open(cfg, nil, headless.Options{})
+	if err != nil {
+		t.Fatalf("headless.Open: %v", err)
+	}
+	defer func() {
+		page.Close()
+		sess.Close()
+	}()
+
+	m.activeView = viewUploads
+	m.toggleBatchSelect(a.FolderPath, true)
+	now := time.Now()
+	j1 := m.newUploadJob(a, "v1.0", m.currentFilterOptions(), m.currentWorkshopI18n())
+	j1.status = jobSucceeded
+	j1.startedAt = now.Add(-1200 * time.Millisecond)
+	j1.finishedAt = now
+	j1.resultURL = "https://steamcommunity.com/sharedfiles/filedetails/?id=3000000001"
+	j2 := m.newUploadJob(b, "v1.0", m.currentFilterOptions(), m.currentWorkshopI18n())
+	j2.status = jobFailed
+	j2.startedAt = now.Add(-500 * time.Millisecond)
+	j2.finishedAt = now
+	j2.errMsg = "SubmitItemUpdate failed: AccessDenied (code=15, ID=3000000002)"
+	j3 := m.newUploadJob(a, "v1.1", m.currentFilterOptions(), m.currentWorkshopI18n())
+	j3.status = jobUploading
+	j3.statusText = "Uploading mod content..."
+	j3.processed = 12 * 1024 * 1024
+	j3.total = 48 * 1024 * 1024
+	j4 := m.newUploadJob(b, "v1.1", m.currentFilterOptions(), m.currentWorkshopI18n())
+	m.uploadJobs = []*uploadJob{j1, j2, j3, j4}
+	m.uploading = true
+	m.uploadingFolder = a.FolderName
+	m.rebuildQueueCache()
+
+	for _, lang := range []uilang.Lang{uilang.ZH, uilang.EN} {
+		m.uiLang = lang
+		uilang.Set(lang)
+		m.rebuildDerivedCache()
+		m.rebuildSidebarSyncCache()
+		m.rebuildQueueCache()
+		for _, mode := range []struct {
+			name string
+			dark bool
+		}{
+			{"light", false},
+			{"dark", true},
+		} {
+			t.Run(string(lang)+"_"+mode.name, func(t *testing.T) {
+				m.darkMode = mode.dark
+				if err := sess.Driver().Paint(); err != nil {
+					t.Fatalf("Paint: %v", err)
+				}
+				if err := sess.Expect("layout", "clean"); err != nil {
+					t.Errorf("layout check failed: %v\nTREE:\n%s", err, sess.Tree(""))
+				}
+				if err := sess.Expect("named"); err != nil {
+					t.Errorf("named check failed: %v\nTREE:\n%s", err, sess.Tree(""))
+				}
+			})
+		}
+	}
+}

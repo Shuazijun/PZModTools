@@ -32,24 +32,59 @@ func (m *Model) Page() {
 	}
 	t := m.theme
 
-	if ui.Shortcut(ui.Primary, "s") && m.selectedItem() != nil {
+	if ui.Shortcut(ui.Primary, "s") && m.activeView == viewEditor && m.selectedItem() != nil {
 		m.saveCurrent()
 	}
 
 	ui.Column().Fill().Background(t.Background).Children(func() {
 		m.renderTopBar(t)
 		ui.Divider()
-		ui.Row().Grow(1).FillWidth().Children(func() {
-			m.renderSidebar(t)
-			ui.Divider()
-			m.renderDetail(t)
-		})
+		m.renderNavBar(t)
+		ui.Divider()
+		if m.activeView == viewUploads {
+			m.renderUploadPage(t)
+		} else {
+			ui.Row().Grow(1).FillWidth().Children(func() {
+				m.renderSidebar(t)
+				ui.Divider()
+				m.renderDetail(t)
+			})
+		}
 	})
 
 	m.renderNewModModal(t)
 	m.renderPreviewModal(t)
 	m.renderConfirmModal(t)
+	m.renderBatchConfirmModal(t)
 	ui.Toasts(&m.toaster)
+}
+
+func (m *Model) renderNavBar(t ui.Theme) {
+	ui.Row().FillWidth().PadX(16).PadY(8).Gap(8).Items(ui.Center).Background(t.Card).Children(func() {
+		editorVariant := ui.ButtonDefault
+		if m.activeView == viewEditor {
+			editorVariant = ui.ButtonPrimary
+		}
+		if ui.Button(m.tr("Mod 编辑", "Mod Editor")).Variant(editorVariant).Clicked() {
+			m.activeView = viewEditor
+		}
+
+		uploadsVariant := ui.ButtonDefault
+		if m.activeView == viewUploads {
+			uploadsVariant = ui.ButtonPrimary
+		}
+		if ui.Button(m.tr("批量上传与进度", "Batch & Uploads")).Variant(uploadsVariant).Clicked() {
+			m.activeView = viewUploads
+		}
+		if m.cachedQueue.navBadge != "" {
+			ui.Badge(m.cachedQueue.navBadge).Variant(m.cachedQueue.navBadgeVariant)
+		}
+
+		ui.Spacer().Grow(1)
+		if m.cachedQueue.navStatusText != "" {
+			ui.Text(m.cachedQueue.navStatusText).FontSize(t.Metrics.FontSizeS).Muted()
+		}
+	})
 }
 
 func (m *Model) renderTopBar(t ui.Theme) {
@@ -497,20 +532,39 @@ func (m *Model) renderDetail(t ui.Theme) {
 							frac = float32(m.uploadProcessed) / float32(m.uploadTotal)
 						}
 						ui.Column().FillWidth().Gap(4).Children(func() {
-							statusText := m.uploadStatus
-							if m.uploadingFolder != "" {
-								statusText = "[" + m.uploadingFolder + "] " + statusText
-							}
-							ui.Text(statusText).FontSize(t.Metrics.FontSizeS).Muted()
+							ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+								statusText := m.uploadStatus
+								if m.uploadingFolder != "" {
+									statusText = "[" + m.uploadingFolder + "] " + statusText
+								}
+								ui.Text(statusText).FontSize(t.Metrics.FontSizeS).Muted().Grow(1)
+								if ui.Button(m.tr("查看上传队列页", "Open Upload Queue")).Variant(ui.ButtonDefault).Clicked() {
+									m.activeView = viewUploads
+								}
+							})
 							bar := ui.Progress(frac).Label(m.tr("上传进度", "Upload Progress")).FillWidth()
 							if m.uploadTotal == 0 {
 								bar.Indeterminate()
 							}
 						})
 					} else if m.lastUploadErr != "" {
-						ui.Wrap(m.tr("上次上传错误: ", "Last upload error: ") + m.lastUploadErr).FontSize(t.Metrics.FontSizeS).Color(t.Danger)
+						ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+							ui.Wrap(m.tr("上次上传错误: ", "Last upload error: ") + m.lastUploadErr).FontSize(t.Metrics.FontSizeS).Color(t.Danger).Grow(1)
+							if len(m.uploadJobs) > 0 {
+								if ui.Button(m.tr("查看上传队列页", "Open Upload Queue")).Variant(ui.ButtonDefault).Clicked() {
+									m.activeView = viewUploads
+								}
+							}
+						})
 					} else if m.lastUploadURL != "" {
-						ui.Text(m.tr("工坊地址: ", "Workshop URL: ") + m.lastUploadURL).FontSize(t.Metrics.FontSizeS).Muted()
+						ui.Row().FillWidth().Gap(8).Items(ui.Center).Children(func() {
+							ui.Text(m.tr("工坊地址: ", "Workshop URL: ") + m.lastUploadURL).FontSize(t.Metrics.FontSizeS).Muted().Grow(1)
+							if len(m.uploadJobs) > 0 {
+								if ui.Button(m.tr("查看上传队列页", "Open Upload Queue")).Variant(ui.ButtonDefault).Clicked() {
+									m.activeView = viewUploads
+								}
+							}
+						})
 					}
 				})
 			})
