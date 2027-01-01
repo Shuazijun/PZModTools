@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"pzmodtools/internal/steamugc"
+	"pzmodtools/internal/uilang"
 	"pzmodtools/internal/workshop"
 
 	"github.com/vivaui/viva/app"
@@ -627,5 +628,73 @@ func TestGUIMultiLanguageUpload(t *testing.T) {
 	}
 	if fake.SubmittedReqs[1].Language != "schinese" || !fake.SubmittedReqs[1].MetadataOnly || fake.SubmittedReqs[1].Title != "中文标题" {
 		t.Fatalf("unexpected schinese req: %+v", fake.SubmittedReqs[1])
+	}
+}
+
+func TestGUILanguageSwitchAndByteLimits(t *testing.T) {
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+
+	wsDir := t.TempDir()
+	it, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
+		WorkshopDir: wsDir,
+		FolderName:  "I18nUIMod",
+		ModID:       "I18nUIMod",
+		Title:       "English Mod",
+		Description: "[color=red]Hello[/color]\n[hr]",
+		Tags:        []string{"Build 42"},
+		Visibility:  "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it.ID = "1000000099"
+	if err := workshop.WriteWorkshopTxt(it); err != nil {
+		t.Fatal(err)
+	}
+
+	m := NewModel(Options{
+		WorkshopDir: wsDir,
+		UILang:      "zh",
+	})
+	d := openTestDriver(t, m)
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.cachedBBCodeWarn == "" {
+		t.Fatalf("expected BBCode warning for [color] and [hr]")
+	}
+
+	// Switch to English via top-bar button and verify English labels + byte warning flags.
+	clickLabel(t, d, "EN")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	foundENBtn := false
+	for _, h := range d.Snapshot().Hits {
+		if h.Label == "Update & Upload to Workshop" {
+			foundENBtn = true
+			break
+		}
+	}
+	if !foundENBtn {
+		t.Fatalf("expected English upload button after switching to EN")
+	}
+
+	// Check UTF-8 byte-limit indicators.
+	m.editTitle = "a" + string(make([]byte, workshop.MaxTitleBytes))
+	m.editDesc = string(make([]byte, workshop.MaxDescriptionBytes+10))
+	m.rebuildDerivedCache()
+	if !m.cachedTitleOverLimit || !m.cachedDescOverLimit {
+		t.Fatalf("expected over-limit flags: title=%v desc=%v", m.cachedTitleOverLimit, m.cachedDescOverLimit)
+	}
+
+	// Switch back to Chinese.
+	clickLabel(t, d, "中文")
+	if err := d.Paint(); err != nil {
+		t.Fatal(err)
+	}
+	if m.uiLang != uilang.ZH {
+		t.Fatalf("expected uiLang=ZH after clicking 中文, got %q", m.uiLang)
 	}
 }

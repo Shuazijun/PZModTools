@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"pzmodtools/internal/steamugc"
+	"pzmodtools/internal/uilang"
 	"pzmodtools/internal/workshop"
 
 	"github.com/vivaui/viva/ui"
@@ -26,6 +27,7 @@ type Options struct {
 	SteamWorkshopDir string
 	OnlineFetcher    workshop.OnlineFetcher
 	AutoSync         bool
+	UILang           string
 	OpenPublisher    func(dllPath string) (steamugc.Publisher, error)
 }
 
@@ -74,24 +76,30 @@ type Model struct {
 	searchQuery        string
 	darkMode           bool
 	lastDark           bool
+	uiLang             uilang.Lang
 	theme              ui.Theme
 	page               *ui.Page
 	invalidator        window.Invalidator
 	initialSyncStarted bool
 
 	// Editable fields for the selected mod
-	editID            string
-	editTitle         string
-	editDesc          string
-	editVisibilityIdx int
-	editTags          []bool
-	editChangeNote    string
-	dirty             bool
-	loadedFolder      string
-	cachedPreviewDesc string
-	cachedIssueLines  []string
-	previewMD         uimarkdown.State
-	previewShowRaw    bool
+	editID               string
+	editTitle            string
+	editDesc             string
+	editVisibilityIdx    int
+	editTags             []bool
+	editChangeNote       string
+	dirty                bool
+	loadedFolder         string
+	cachedPreviewDesc    string
+	cachedIssueLines     []string
+	cachedTitleBytesText string
+	cachedTitleOverLimit bool
+	cachedDescBytesText  string
+	cachedDescOverLimit  bool
+	cachedBBCodeWarn     string
+	previewMD            uimarkdown.State
+	previewShowRaw       bool
 
 	// Multi-language Workshop metadata (workshop_i18n.json)
 	steamLangCodes    []string
@@ -123,6 +131,7 @@ type Model struct {
 	ignoreDirty         bool
 	cachedFilterBadge   string
 	cachedFilterSummary string
+	cachedFilterHasErr  bool
 	cachedExcludedLines []string
 	cachedExcludedMore  string
 	cachedExcludedCount int
@@ -162,23 +171,53 @@ type Model struct {
 
 var visLabels = []string{"public", "friendsOnly", "private", "unlisted"}
 
-func visLabel(v string) string {
+func (m *Model) tr(zh, en string) string {
+	return uilang.PickFor(m.uiLang, zh, en)
+}
+
+func (m *Model) visLabel(v string) string {
 	switch v {
 	case "public":
-		return "公开 (public)"
+		return m.tr("公开 (public)", "Public")
 	case "friendsOnly":
-		return "仅好友 (friendsOnly)"
+		return m.tr("仅好友 (friendsOnly)", "Friends Only")
 	case "private":
-		return "私密 (private)"
+		return m.tr("私密 (private)", "Private")
 	case "unlisted":
-		return "隐藏 (unlisted)"
+		return m.tr("隐藏 (unlisted)", "Unlisted")
 	default:
 		return v
 	}
 }
 
+func (m *Model) toggleUILang(persist bool) {
+	if m.uiLang == uilang.EN {
+		m.uiLang = uilang.ZH
+	} else {
+		m.uiLang = uilang.EN
+	}
+	uilang.Set(m.uiLang)
+	if persist {
+		_ = uilang.SavePreference(m.uiLang)
+	}
+	opts := m.currentFilterOptions()
+	for _, it := range m.items {
+		m.reports[it.FolderPath] = workshop.ValidateWithFilter(it, opts)
+	}
+	m.rebuildDerivedCache()
+	m.rebuildSidebarSyncCache()
+}
+
 // NewModel initializes the GUI model and scans workshopDir.
 func NewModel(opts Options) *Model {
+	lang := uilang.Current()
+	if strings.TrimSpace(opts.UILang) != "" {
+		if norm, ok := uilang.Normalize(opts.UILang); ok {
+			lang = norm
+		}
+	}
+	uilang.Set(lang)
+
 	wsDir := strings.TrimSpace(opts.WorkshopDir)
 	if wsDir == "" {
 		wsDir = workshop.DefaultWorkshopDir()
@@ -199,6 +238,7 @@ func NewModel(opts Options) *Model {
 		steamWorkshopDir:  strings.TrimSpace(opts.SteamWorkshopDir),
 		onlineFetcher:     opts.OnlineFetcher,
 		autoSync:          opts.AutoSync,
+		uiLang:            lang,
 		allowedTags:       workshop.LoadAllowedTags(gameDir),
 		openPublisher:     openPub,
 		reports:           make(map[string]*workshop.ValidationReport),
@@ -230,7 +270,7 @@ func (m *Model) SetInvalidator(inv window.Invalidator) {
 func (m *Model) refresh(selectFolder string) {
 	items, err := workshop.ScanWorkshopDir(m.workshopDir)
 	if err != nil {
-		m.toaster.Show("扫描失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("扫描失败", "Scan failed"), err.Error(), ui.ToastError)
 		return
 	}
 	m.items = items
@@ -273,6 +313,11 @@ func (m *Model) selectIndex(idx int, force bool) {
 		}
 		m.cachedPreviewDesc = ""
 		m.cachedIssueLines = nil
+		m.cachedTitleBytesText = ""
+		m.cachedTitleOverLimit = false
+		m.cachedDescBytesText = ""
+		m.cachedDescOverLimit = false
+		m.cachedBBCodeWarn = ""
 		m.previewMD.Document = nil
 		m.previewMD.Relayout()
 		m.editDefaultLang = "english"
@@ -288,6 +333,7 @@ func (m *Model) selectIndex(idx int, force bool) {
 		m.ignoreDirty = false
 		m.cachedFilterBadge = ""
 		m.cachedFilterSummary = ""
+		m.cachedFilterHasErr = false
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		m.cachedExcludedCount = 0
@@ -373,6 +419,11 @@ func (m *Model) rebuildDerivedCache() {
 	if it == nil {
 		m.cachedPreviewDesc = ""
 		m.cachedIssueLines = nil
+		m.cachedTitleBytesText = ""
+		m.cachedTitleOverLimit = false
+		m.cachedDescBytesText = ""
+		m.cachedDescOverLimit = false
+		m.cachedBBCodeWarn = ""
 		return
 	}
 	rep := m.reports[it.FolderPath]
@@ -389,12 +440,19 @@ func (m *Model) rebuildDerivedCache() {
 		preview.ModIDs = rep.ModIDs
 		preview.MapFolders = rep.MapFolders
 	}
+	activeTitle := m.editTitle
 	activeDesc := m.editDesc
 	if m.editActiveLang != "" {
+		activeTitle = m.editLangTitle
 		activeDesc = m.editLangDesc
 	}
 	m.cachedPreviewDesc = preview.SubmitDescriptionFor(activeDesc)
-	m.previewMD.Document = parseBBCodeToDocument(m.cachedPreviewDesc)
+	m.cachedTitleBytesText = fmt.Sprintf("%d / %d B", len(activeTitle), workshop.MaxTitleBytes)
+	m.cachedTitleOverLimit = len(activeTitle) > workshop.MaxTitleBytes
+	m.cachedDescBytesText = fmt.Sprintf("%d / %d B", len(m.cachedPreviewDesc), workshop.MaxDescriptionBytes)
+	m.cachedDescOverLimit = len(m.cachedPreviewDesc) > workshop.MaxDescriptionBytes
+	m.cachedBBCodeWarn = detectBBCodeWarnings(activeDesc, m.uiLang)
+	m.previewMD.Document = parseBBCodeToDocumentForLang(m.cachedPreviewDesc, m.uiLang)
 	m.previewMD.Relayout()
 
 	i18n := m.currentWorkshopI18n()
@@ -403,9 +461,9 @@ func (m *Model) rebuildDerivedCache() {
 		m.cachedLangSummary = workshop.SteamLanguageLabel(i18n.DefaultLanguage)
 	} else {
 		labels := make([]string, 0, len(m.cachedExtraLangs)+1)
-		labels = append(labels, i18n.DefaultLanguage+" (主)")
+		labels = append(labels, i18n.DefaultLanguage+m.tr(" (主)", " (primary)"))
 		labels = append(labels, m.cachedExtraLangs...)
-		m.cachedLangSummary = strings.Join(labels, "、")
+		m.cachedLangSummary = strings.Join(labels, m.tr("、", ", "))
 	}
 
 	if rep == nil || len(rep.Issues) == 0 {
@@ -475,7 +533,7 @@ func (m *Model) switchActiveLang(lang string) {
 func (m *Model) addTranslationLang(lang string) {
 	norm, err := workshop.NormalizeSteamLanguage(lang)
 	if err != nil {
-		m.toaster.Show("语言代码无效", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("语言代码无效", "Invalid language code"), err.Error(), ui.ToastError)
 		return
 	}
 	def := m.editDefaultLang
@@ -484,7 +542,7 @@ func (m *Model) addTranslationLang(lang string) {
 	}
 	if norm == def {
 		m.switchActiveLang("")
-		m.toaster.Show("已切回主语言", workshop.SteamLanguageLabel(def), ui.ToastInfo)
+		m.toaster.Show(m.tr("已切回主语言", "Switched to primary language"), workshop.SteamLanguageLabel(def), ui.ToastInfo)
 		return
 	}
 	m.flushActiveTranslation()
@@ -513,7 +571,7 @@ func (m *Model) removeActiveTranslation() {
 	m.editLangDesc = ""
 	m.i18nDirty = true
 	m.rebuildDerivedCache()
-	m.toaster.Show("已移除语言", workshop.SteamLanguageLabel(removed), ui.ToastInfo)
+	m.toaster.Show(m.tr("已移除语言", "Removed language"), workshop.SteamLanguageLabel(removed), ui.ToastInfo)
 }
 
 func (m *Model) currentFilterOptions() workshop.FilterOptions {
@@ -527,14 +585,19 @@ func (m *Model) rebuildFilterCacheForSelected() {
 	if it == nil {
 		m.cachedFilterBadge = ""
 		m.cachedFilterSummary = ""
+		m.cachedFilterHasErr = false
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		m.cachedExcludedCount = 0
 		return
 	}
 	if !m.filterEnabled {
-		m.cachedFilterBadge = "已关闭"
-		m.cachedFilterSummary = "自动过滤已关闭，上传时将直接提交 Contents/ 下的全部文件。"
+		m.cachedFilterBadge = m.tr("已关闭", "Disabled")
+		m.cachedFilterSummary = m.tr(
+			"自动过滤已关闭，上传时将直接提交 Contents/ 下的全部文件。",
+			"Automatic filtering is disabled; all files under Contents/ will be uploaded.",
+		)
+		m.cachedFilterHasErr = false
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		m.cachedExcludedCount = 0
@@ -542,8 +605,9 @@ func (m *Model) rebuildFilterCacheForSelected() {
 	}
 	cf, err := workshop.NewContentFilter(it, m.currentFilterOptions())
 	if err != nil {
-		m.cachedFilterBadge = "规则错误"
-		m.cachedFilterSummary = "读取 .workshopignore 失败: " + err.Error()
+		m.cachedFilterBadge = m.tr("规则错误", "Rule error")
+		m.cachedFilterSummary = m.tr("读取 .workshopignore 失败: ", "Failed to read .workshopignore: ") + err.Error()
+		m.cachedFilterHasErr = true
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		m.cachedExcludedCount = 0
@@ -551,38 +615,52 @@ func (m *Model) rebuildFilterCacheForSelected() {
 	}
 	plan, err := cf.ScanContents(it.ContentFolder())
 	if err != nil {
-		m.cachedFilterBadge = "未扫描"
-		m.cachedFilterSummary = "无法扫描 Contents/ 目录: " + err.Error()
+		m.cachedFilterBadge = m.tr("未扫描", "Not scanned")
+		m.cachedFilterSummary = m.tr("无法扫描 Contents/ 目录: ", "Failed to scan Contents/: ") + err.Error()
+		m.cachedFilterHasErr = true
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		m.cachedExcludedCount = 0
 		return
 	}
 
+	m.cachedFilterHasErr = false
 	exclCount := len(plan.ExcludedFiles)
 	m.cachedExcludedCount = exclCount
 	if exclCount == 0 {
-		m.cachedFilterBadge = "无排除项"
+		m.cachedFilterBadge = m.tr("无排除项", "None excluded")
 	} else {
-		m.cachedFilterBadge = fmt.Sprintf("排除 %d 项", exclCount)
+		m.cachedFilterBadge = m.tr(fmt.Sprintf("排除 %d 项", exclCount), fmt.Sprintf("%d excluded", exclCount))
 	}
 
-	ignoreInfo := fmt.Sprintf("已加载 %d 个 .workshopignore", len(plan.IgnoreFiles))
+	ignoreInfo := m.tr(
+		fmt.Sprintf("已加载 %d 个 .workshopignore", len(plan.IgnoreFiles)),
+		fmt.Sprintf("%d .workshopignore loaded", len(plan.IgnoreFiles)),
+	)
 	if m.ignoreDirty {
-		ignoreInfo += "（编辑区有未保存改动）"
+		ignoreInfo += m.tr("（编辑区有未保存改动）", " (unsaved edits)")
 	}
 	if exclCount == 0 {
-		m.cachedFilterSummary = fmt.Sprintf("将直接上传 %d 个文件（零拷贝）；%s。", len(plan.IncludedFiles), ignoreInfo)
+		m.cachedFilterSummary = m.tr(
+			fmt.Sprintf("将直接上传 %d 个文件（零拷贝）；%s。", len(plan.IncludedFiles), ignoreInfo),
+			fmt.Sprintf("Uploading %d files directly (zero-copy); %s.", len(plan.IncludedFiles), ignoreInfo),
+		)
 		m.cachedExcludedLines = nil
 		m.cachedExcludedMore = ""
 		return
 	}
-	m.cachedFilterSummary = fmt.Sprintf("上传 %d 个文件，自动跳过 %d 项（使用临时目录，不修改源文件夹）；%s。", len(plan.IncludedFiles), exclCount, ignoreInfo)
+	m.cachedFilterSummary = m.tr(
+		fmt.Sprintf("上传 %d 个文件，自动跳过 %d 项（使用临时目录，不修改源文件夹）；%s。", len(plan.IncludedFiles), exclCount, ignoreInfo),
+		fmt.Sprintf("Uploading %d files, skipping %d item(s) via temp staging dir (source untouched); %s.", len(plan.IncludedFiles), exclCount, ignoreInfo),
+	)
 	const maxExcludedLines = 15
 	limit := min(exclCount, maxExcludedLines)
 	m.cachedExcludedLines = append([]string(nil), plan.ExcludedFiles[:limit]...)
 	if exclCount > maxExcludedLines {
-		m.cachedExcludedMore = fmt.Sprintf("其余 %d 项未展开（可通过 CLI validate/publish --dry-run --json 查看）", exclCount-maxExcludedLines)
+		m.cachedExcludedMore = m.tr(
+			fmt.Sprintf("其余 %d 项未展开（可通过 CLI validate/publish --dry-run --json 查看）", exclCount-maxExcludedLines),
+			fmt.Sprintf("...and %d more (use CLI validate/publish --dry-run --json to view all)", exclCount-maxExcludedLines),
+		)
 	} else {
 		m.cachedExcludedMore = ""
 	}
@@ -602,16 +680,16 @@ func (m *Model) saveWorkshopIgnore() bool {
 		return false
 	}
 	if err := workshop.WriteModWorkshopIgnore(it.FolderPath, m.editIgnoreText); err != nil {
-		m.toaster.Show("保存 .workshopignore 失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("保存 .workshopignore 失败", "Failed to save .workshopignore"), err.Error(), ui.ToastError)
 		return false
 	}
 	m.ignoreDirty = false
 	m.reports[it.FolderPath] = workshop.ValidateWithFilter(it, m.currentFilterOptions())
 	m.rebuildDerivedCache()
 	if strings.TrimSpace(m.editIgnoreText) == "" {
-		m.toaster.Show("已清空 .workshopignore", it.FolderName, ui.ToastSuccess)
+		m.toaster.Show(m.tr("已清空 .workshopignore", "Cleared .workshopignore"), it.FolderName, ui.ToastSuccess)
 	} else {
-		m.toaster.Show("已保存 .workshopignore", it.FolderName, ui.ToastSuccess)
+		m.toaster.Show(m.tr("已保存 .workshopignore", "Saved .workshopignore"), it.FolderName, ui.ToastSuccess)
 	}
 	return true
 }
@@ -628,7 +706,7 @@ func (m *Model) fillSampleWorkshopIgnore() {
 	}
 	m.ignoreDirty = true
 	m.rebuildFilterCacheForSelected()
-	m.toaster.Show("已填入常用模板", "点击“保存 .workshopignore”后生效。", ui.ToastInfo)
+	m.toaster.Show(m.tr("已填入常用模板", "Template inserted"), m.tr("点击“保存 .workshopignore”后生效。", "Click \"Save .workshopignore\" to apply."), ui.ToastInfo)
 }
 
 func (m *Model) rebuildSidebarSyncCache() {
@@ -636,23 +714,23 @@ func (m *Model) rebuildSidebarSyncCache() {
 	for _, it := range m.items {
 		idText := it.ID
 		if idText == "" {
-			idText = "未发布"
+			idText = m.tr("未发布", "Unpublished")
 		}
 		rep := m.syncReports[it.FolderPath]
 		if rep == nil {
 			sub := idText
 			if m.syncing && it.ID != "" {
-				sub = idText + " · 核对中..."
+				sub = idText + m.tr(" · 核对中...", " · Checking...")
 			}
 			m.cachedSidebarSync[it.FolderPath] = sidebarSyncInfo{sub: sub}
 			continue
 		}
-		label := syncShortLabel(rep)
+		label := m.syncShortLabel(rep)
 		sub := idText
 		if label != "" && it.ID != "" {
 			sub = idText + " · " + label
 		} else if rep.Status == workshop.SyncUnpublished {
-			sub = "未发布"
+			sub = m.tr("未发布", "Unpublished")
 		}
 		m.cachedSidebarSync[it.FolderPath] = sidebarSyncInfo{
 			status: rep.Status,
@@ -679,8 +757,11 @@ func (m *Model) rebuildSyncCacheForSelected() {
 	if strings.TrimSpace(it.ID) == "" {
 		m.cachedSyncHasData = true
 		m.cachedSyncStatus = workshop.SyncUnpublished
-		m.cachedSyncBadge = "未发布"
-		m.cachedSyncSummary = "尚未绑定 Workshop ID（首次点击上传将创建新的创意工坊物品）。"
+		m.cachedSyncBadge = m.tr("未发布", "Unpublished")
+		m.cachedSyncSummary = m.tr(
+			"尚未绑定 Workshop ID（首次点击上传将创建新的创意工坊物品）。",
+			"No Workshop ID assigned (first upload creates a new Workshop item).",
+		)
 		m.cachedSyncMeta = ""
 		m.cachedSyncMetaDiff = ""
 		m.cachedSyncDiffs = nil
@@ -694,11 +775,17 @@ func (m *Model) rebuildSyncCacheForSelected() {
 		m.cachedSyncHasData = false
 		m.cachedSyncStatus = ""
 		if m.syncing {
-			m.cachedSyncBadge = "核对中..."
-			m.cachedSyncSummary = "正在查询 Steam 创意工坊元数据并比对本地缓存文件哈希..."
+			m.cachedSyncBadge = m.tr("核对中...", "Checking...")
+			m.cachedSyncSummary = m.tr(
+				"正在查询 Steam 创意工坊元数据并比对本地缓存文件哈希...",
+				"Querying Steam Workshop metadata and comparing local cache SHA-256 hashes...",
+			)
 		} else {
-			m.cachedSyncBadge = "未核对"
-			m.cachedSyncSummary = "点击“核对工坊版本”或“重新核对”对比在线版本与本地修改。"
+			m.cachedSyncBadge = m.tr("未核对", "Not checked")
+			m.cachedSyncSummary = m.tr(
+				"点击“核对工坊版本”或“重新核对”对比在线版本与本地修改。",
+				"Click \"Check Sync\" or \"Recheck\" to compare online Workshop with local files.",
+			)
 		}
 		m.cachedSyncMeta = ""
 		m.cachedSyncMetaDiff = ""
@@ -710,37 +797,49 @@ func (m *Model) rebuildSyncCacheForSelected() {
 
 	m.cachedSyncHasData = true
 	m.cachedSyncStatus = rep.Status
-	m.cachedSyncBadge = syncBadgeLabel(rep)
+	m.cachedSyncBadge = m.syncBadgeLabel(rep)
 	m.cachedSyncSummary = rep.Summary
 
 	var metaParts []string
 	if rep.HasOnline && rep.OnlineTimeUpdated > 0 {
-		metaParts = append(metaParts, "工坊更新: "+formatUnixTime(rep.OnlineTimeUpdated))
+		metaParts = append(metaParts, m.tr("工坊更新: ", "Online: ")+formatUnixTime(rep.OnlineTimeUpdated))
 	}
 	if rep.HasLocalCache && rep.CacheTimeUpdated > 0 {
-		metaParts = append(metaParts, "本地缓存: "+formatUnixTime(rep.CacheTimeUpdated))
+		metaParts = append(metaParts, m.tr("本地缓存: ", "Cache: ")+formatUnixTime(rep.CacheTimeUpdated))
 	}
 	if rep.LocalLatestModTime > 0 {
-		metaParts = append(metaParts, "本地最新修改: "+formatUnixTime(rep.LocalLatestModTime))
+		metaParts = append(metaParts, m.tr("本地最新修改: ", "Local mtime: ")+formatUnixTime(rep.LocalLatestModTime))
 	}
 	if rep.HasLocalCache {
-		metaParts = append(metaParts, fmt.Sprintf("文件数: 本地 %d / 缓存 %d", rep.LocalFileCount, rep.SteamFileCount))
+		metaParts = append(metaParts, m.tr(
+			fmt.Sprintf("文件数: 本地 %d / 缓存 %d", rep.LocalFileCount, rep.SteamFileCount),
+			fmt.Sprintf("Files: local %d / cache %d", rep.LocalFileCount, rep.SteamFileCount),
+		))
 	} else if rep.LocalFileCount > 0 {
-		metaParts = append(metaParts, fmt.Sprintf("本地文件数: %d", rep.LocalFileCount))
+		metaParts = append(metaParts, m.tr(
+			fmt.Sprintf("本地文件数: %d", rep.LocalFileCount),
+			fmt.Sprintf("Local files: %d", rep.LocalFileCount),
+		))
 	}
 	m.cachedSyncMeta = strings.Join(metaParts, "  |  ")
 
 	var md []string
 	if rep.TitleChanged {
-		md = append(md, fmt.Sprintf("标题不同（工坊: %q）", rep.OnlineTitle))
+		md = append(md, m.tr(
+			fmt.Sprintf("标题不同（工坊: %q）", rep.OnlineTitle),
+			fmt.Sprintf("Title differs (online: %q)", rep.OnlineTitle),
+		))
 	}
 	if rep.DescriptionChanged {
-		md = append(md, "简介与工坊提交内容不一致")
+		md = append(md, m.tr("简介与工坊提交内容不一致", "Description differs from online"))
 	}
 	if rep.TagsChanged {
-		md = append(md, "标签不同（工坊: "+strings.Join(rep.OnlineTags, ", ")+"）")
+		md = append(md, m.tr(
+			"标签不同（工坊: "+strings.Join(rep.OnlineTags, ", ")+"）",
+			"Tags differ (online: "+strings.Join(rep.OnlineTags, ", ")+")",
+		))
 	}
-	m.cachedSyncMetaDiff = strings.Join(md, "；")
+	m.cachedSyncMetaDiff = strings.Join(md, m.tr("；", "; "))
 
 	const maxDiffLines = 20
 	total := rep.ChangedFileCount()
@@ -766,7 +865,10 @@ func (m *Model) rebuildSyncCacheForSelected() {
 		}
 		m.cachedSyncDiffs = lines
 		if total > maxDiffLines {
-			m.cachedSyncMoreText = fmt.Sprintf("其余 %d 个变更文件未展开（可通过 CLI sync --json 查看完整列表）", total-maxDiffLines)
+			m.cachedSyncMoreText = m.tr(
+				fmt.Sprintf("其余 %d 个变更文件未展开（可通过 CLI sync --json 查看完整列表）", total-maxDiffLines),
+				fmt.Sprintf("...and %d more changed file(s) (use CLI sync --json to view all)", total-maxDiffLines),
+			)
 		} else {
 			m.cachedSyncMoreText = ""
 		}
@@ -777,56 +879,62 @@ func (m *Model) rebuildSyncCacheForSelected() {
 
 	var notes []string
 	if rep.OnlineError != "" {
-		notes = append(notes, "在线查询异常: "+rep.OnlineError)
+		notes = append(notes, m.tr("在线查询异常: ", "Online query error: ")+rep.OnlineError)
 	}
 	if rep.PreviewNewerHint {
-		notes = append(notes, "提示: preview.png 修改时间晚于工坊更新时间（如更换过封面请推送更新）。")
+		notes = append(notes, m.tr(
+			"提示: preview.png 修改时间晚于工坊更新时间（如更换过封面请推送更新）。",
+			"Note: preview.png is newer than the online Workshop item.",
+		))
 	}
 	if rep.HasLocalCache && rep.OnlinePrivate && rep.Status == workshop.SyncUpToDate {
-		notes = append(notes, "提示: 该工坊物品为私密状态，当前仅完成本地订阅缓存的文件哈希核对。")
+		notes = append(notes, m.tr(
+			"提示: 该工坊物品为私密状态，当前仅完成本地订阅缓存的文件哈希核对。",
+			"Note: Item is private; only local cache SHA-256 hash comparison was performed.",
+		))
 	}
 	m.cachedSyncNote = strings.Join(notes, " ")
 }
 
-func syncShortLabel(rep *workshop.SyncReport) string {
+func (m *Model) syncShortLabel(rep *workshop.SyncReport) string {
 	switch rep.Status {
 	case workshop.SyncUnpublished:
-		return "未发布"
+		return m.tr("未发布", "New")
 	case workshop.SyncUpToDate:
-		return "已同步"
+		return m.tr("已同步", "Synced")
 	case workshop.SyncLikelySynced:
-		return "可能已同步"
+		return m.tr("可能已同步", "Likely synced")
 	case workshop.SyncCacheStale:
-		return "缓存落后"
+		return m.tr("缓存落后", "Cache stale")
 	case workshop.SyncOutOfSync:
 		n := rep.ChangedFileCount()
 		if n > 0 {
-			return fmt.Sprintf("待推送(%d)", n)
+			return m.tr(fmt.Sprintf("待推送(%d)", n), fmt.Sprintf("Out of sync (%d)", n))
 		}
-		return "待推送"
+		return m.tr("待推送", "Out of sync")
 	case workshop.SyncUnverified:
-		return "未核对"
+		return m.tr("未核对", "Unverified")
 	default:
 		return ""
 	}
 }
 
-func syncBadgeLabel(rep *workshop.SyncReport) string {
+func (m *Model) syncBadgeLabel(rep *workshop.SyncReport) string {
 	switch rep.Status {
 	case workshop.SyncUnpublished:
-		return "未发布"
+		return m.tr("未发布", "Unpublished")
 	case workshop.SyncUpToDate:
-		return "已同步"
+		return m.tr("已同步", "Synced")
 	case workshop.SyncLikelySynced:
-		return "可能已同步"
+		return m.tr("可能已同步", "Likely synced")
 	case workshop.SyncCacheStale:
-		return "缓存落后"
+		return m.tr("缓存落后", "Cache stale")
 	case workshop.SyncOutOfSync:
-		return "待推送"
+		return m.tr("待推送", "Out of sync")
 	case workshop.SyncUnverified:
-		return "无法在线核对"
+		return m.tr("无法在线核对", "Unverified")
 	default:
-		return "未核对"
+		return m.tr("未核对", "Not checked")
 	}
 }
 
@@ -856,7 +964,7 @@ func (m *Model) StartSyncCheck(targetFolder string, manual bool) {
 	}
 	if len(targets) == 0 {
 		if manual {
-			m.toaster.Show("无可核对 Mod", "当前列表为空。", ui.ToastInfo)
+			m.toaster.Show(m.tr("无可核对 Mod", "No mods to check"), m.tr("当前列表为空。", "The mod list is empty."), ui.ToastInfo)
 		}
 		return
 	}
@@ -894,7 +1002,7 @@ func (m *Model) saveCurrent() bool {
 	}
 	id := strings.TrimSpace(m.editID)
 	if id != "" && !workshop.IsValidSteamID(id) {
-		m.toaster.Show("Workshop ID 无效", "必须为纯数字或留空（首次上传自动创建）。", ui.ToastError)
+		m.toaster.Show(m.tr("Workshop ID 无效", "Invalid Workshop ID"), m.tr("必须为纯数字或留空（首次上传自动创建）。", "Must be digits only or empty (created on first upload)."), ui.ToastError)
 		return false
 	}
 	it.ID = id
@@ -904,23 +1012,24 @@ func (m *Model) saveCurrent() bool {
 	it.Tags = m.selectedTags()
 
 	if err := workshop.WriteWorkshopTxt(it); err != nil {
-		m.toaster.Show("保存失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("保存失败", "Save failed"), err.Error(), ui.ToastError)
 		return false
 	}
 	m.flushActiveTranslation()
 	i18n := m.currentWorkshopI18n()
 	if err := workshop.WriteWorkshopI18n(it.FolderPath, i18n); err != nil {
-		m.toaster.Show("保存多语言配置失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("保存多语言配置失败", "Failed to save workshop_i18n.json"), err.Error(), ui.ToastError)
 		return false
 	}
 	m.dirty = false
 	m.i18nDirty = false
 	m.lastUploadURL = it.WorkshopURL()
+	m.reports[it.FolderPath] = workshop.ValidateWithFilter(it, m.currentFilterOptions())
 	m.rebuildDerivedCache()
 	if _, checked := m.syncReports[it.FolderPath]; checked && it.ID != "" {
 		m.StartSyncCheck(it.FolderPath, false)
 	}
-	m.toaster.Show("已保存 workshop.txt", it.FolderName, ui.ToastSuccess)
+	m.toaster.Show(m.tr("已保存 workshop.txt", "Saved workshop.txt"), it.FolderName, ui.ToastSuccess)
 	return true
 }
 
@@ -933,9 +1042,9 @@ func (m *Model) revalidateCurrent() {
 	m.reports[it.FolderPath] = rep
 	m.rebuildDerivedCache()
 	if rep.Valid() {
-		m.toaster.Show("校验通过", it.FolderName, ui.ToastSuccess)
+		m.toaster.Show(m.tr("校验通过", "Validation passed"), it.FolderName, ui.ToastSuccess)
 	} else {
-		m.toaster.Show("校验未通过", fmt.Sprintf("发现 %d 个问题", len(rep.Issues)), ui.ToastWarning)
+		m.toaster.Show(m.tr("校验未通过", "Validation failed"), m.tr(fmt.Sprintf("发现 %d 个问题", len(rep.Issues)), fmt.Sprintf("%d issue(s) found", len(rep.Issues))), ui.ToastWarning)
 	}
 }
 
@@ -945,11 +1054,11 @@ func (m *Model) generateDefaultPreview() {
 		return
 	}
 	if err := workshop.GenerateDefaultPreview(it.PreviewImage(), m.editTitle); err != nil {
-		m.toaster.Show("生成预览图失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("生成预览图失败", "Failed to generate preview"), err.Error(), ui.ToastError)
 		return
 	}
 	m.revalidateCurrent()
-	m.toaster.Show("已生成 512x512 预览图", it.PreviewImage(), ui.ToastSuccess)
+	m.toaster.Show(m.tr("已生成 512x512 预览图", "Generated 512x512 preview"), it.PreviewImage(), ui.ToastSuccess)
 }
 
 func (m *Model) importPreview() {
@@ -959,27 +1068,27 @@ func (m *Model) importPreview() {
 	}
 	src := strings.Trim(strings.TrimSpace(m.previewSrcPath), `"`)
 	if src == "" {
-		m.toaster.Show("请输入图片路径", "支持 PNG 或 JPEG 格式。", ui.ToastError)
+		m.toaster.Show(m.tr("请输入图片路径", "Enter an image path"), m.tr("支持 PNG 或 JPEG 格式。", "PNG or JPEG is supported."), ui.ToastError)
 		return
 	}
 	if _, err := os.Stat(src); err != nil {
-		m.toaster.Show("文件不存在", src, ui.ToastError)
+		m.toaster.Show(m.tr("文件不存在", "File not found"), src, ui.ToastError)
 		return
 	}
 	if err := workshop.ConvertToPreview(src, it.PreviewImage()); err != nil {
-		m.toaster.Show("转换预览图失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("转换预览图失败", "Failed to convert preview"), err.Error(), ui.ToastError)
 		return
 	}
 	m.showPreviewModal = false
 	m.previewSrcPath = ""
 	m.revalidateCurrent()
-	m.toaster.Show("预览图已导入并裁剪为 512x512", filepath.Base(src), ui.ToastSuccess)
+	m.toaster.Show(m.tr("预览图已导入并裁剪为 512x512", "Preview imported (512x512)"), filepath.Base(src), ui.ToastSuccess)
 }
 
 func (m *Model) createNewMod() {
 	folder := strings.TrimSpace(m.newFolder)
 	if folder == "" {
-		m.toaster.Show("创建失败", "文件夹名不能为空。", ui.ToastError)
+		m.toaster.Show(m.tr("创建失败", "Create failed"), m.tr("文件夹名不能为空。", "Folder name is required."), ui.ToastError)
 		return
 	}
 	it, err := workshop.ScaffoldNewMod(workshop.ScaffoldOptions{
@@ -994,7 +1103,7 @@ func (m *Model) createNewMod() {
 		Visibility:  "private",
 	})
 	if err != nil {
-		m.toaster.Show("创建失败", err.Error(), ui.ToastError)
+		m.toaster.Show(m.tr("创建失败", "Create failed"), err.Error(), ui.ToastError)
 		return
 	}
 	m.showNewModal = false
@@ -1005,7 +1114,7 @@ func (m *Model) createNewMod() {
 	m.newVersion = "42.0.0"
 	m.newDesc = ""
 	m.refresh(it.FolderName)
-	m.toaster.Show("已创建新 Mod", it.FolderName, ui.ToastSuccess)
+	m.toaster.Show(m.tr("已创建新 Mod", "Created new mod"), it.FolderName, ui.ToastSuccess)
 }
 
 func (m *Model) openConfirmUpload() {
@@ -1023,7 +1132,7 @@ func (m *Model) openConfirmUpload() {
 	m.reports[it.FolderPath] = rep
 	m.rebuildDerivedCache()
 	if !rep.Valid() {
-		m.toaster.Show("无法上传", fmt.Sprintf("请先修复 %d 个校验问题。", len(rep.Issues)), ui.ToastError)
+		m.toaster.Show(m.tr("无法上传", "Cannot upload"), m.tr(fmt.Sprintf("请先修复 %d 个校验问题。", len(rep.Issues)), fmt.Sprintf("Fix %d validation issue(s) first.", len(rep.Issues))), ui.ToastError)
 		return
 	}
 	m.showConfirmModal = true
@@ -1050,7 +1159,7 @@ func (m *Model) startUpload() {
 
 	m.showConfirmModal = false
 	m.uploading = true
-	m.uploadStatus = "正在准备上传内容..."
+	m.uploadStatus = m.tr("正在准备上传内容...", "Preparing upload...")
 	m.uploadProcessed = 0
 	m.uploadTotal = 0
 	m.lastUploadErr = ""
@@ -1071,7 +1180,7 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 
 	pub, err := openPub(dllPath)
 	if err != nil {
-		publish(uploadSnapshot{done: true, errMsg: "连接 Steamworks 失败: " + err.Error()})
+		publish(uploadSnapshot{done: true, errMsg: uilang.Pick("连接 Steamworks 失败: ", "Failed to connect to Steamworks: ") + err.Error()})
 		return
 	}
 	defer func() { _ = pub.Close() }()
@@ -1079,16 +1188,16 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 	ctx := context.Background()
 	var pubID uint64
 	if item.ID == "" {
-		publish(uploadSnapshot{active: true, status: "正在创建新创意工坊物品..."})
+		publish(uploadSnapshot{active: true, status: uilang.Pick("正在创建新创意工坊物品...", "Creating new Workshop item...")})
 		newID, needsLegal, err := pub.CreateItem(ctx)
 		if err != nil {
-			publish(uploadSnapshot{done: true, errMsg: "创建失败: " + err.Error(), needsEULA: needsLegal})
+			publish(uploadSnapshot{done: true, errMsg: uilang.Pick("创建失败: ", "Create failed: ") + err.Error(), needsEULA: needsLegal})
 			return
 		}
 		item.ID = strconv.FormatUint(newID, 10)
 		pubID = newID
 		_ = workshop.WriteWorkshopTxt(&item)
-		publish(uploadSnapshot{active: true, status: "已获取 Workshop ID: " + item.ID, newID: item.ID, needsEULA: needsLegal})
+		publish(uploadSnapshot{active: true, status: uilang.Pick("已获取 Workshop ID: ", "Assigned Workshop ID: ") + item.ID, newID: item.ID, needsEULA: needsLegal})
 	} else {
 		pubID, err = workshop.ParseSteamID(item.ID)
 		if err != nil {
@@ -1104,15 +1213,18 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 
 	uploadDir, plan, cleanup, err := workshop.PrepareFilteredUploadDir(&item, filterOpts)
 	if err != nil {
-		publish(uploadSnapshot{done: true, newID: item.ID, errMsg: "过滤上传文件失败: " + err.Error()})
+		publish(uploadSnapshot{done: true, newID: item.ID, errMsg: uilang.Pick("过滤上传文件失败: ", "Failed to filter upload files: ") + err.Error()})
 		return
 	}
 	defer cleanup()
 	if plan != nil && len(plan.ExcludedFiles) > 0 {
 		publish(uploadSnapshot{
 			active: true,
-			status: fmt.Sprintf("已过滤 %d 项残留文件，正在上传...", len(plan.ExcludedFiles)),
-			newID:  item.ID,
+			status: uilang.Pick(
+				fmt.Sprintf("已过滤 %d 项残留文件，正在上传...", len(plan.ExcludedFiles)),
+				fmt.Sprintf("Filtered %d item(s), uploading...", len(plan.ExcludedFiles)),
+			),
+			newID: item.ID,
 		})
 	}
 
@@ -1151,8 +1263,11 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 	extraLangs := i18n.OrderedLanguages()
 	for idx, lang := range extraLangs {
 		publish(uploadSnapshot{
-			active:    true,
-			status:    fmt.Sprintf("正在推送多语言元数据 [%s] (%d/%d)...", lang, idx+1, len(extraLangs)),
+			active: true,
+			status: uilang.Pick(
+				fmt.Sprintf("正在推送多语言元数据 [%s] (%d/%d)...", lang, idx+1, len(extraLangs)),
+				fmt.Sprintf("Pushing localized metadata [%s] (%d/%d)...", lang, idx+1, len(extraLangs)),
+			),
 			processed: 100,
 			total:     100,
 			newID:     finalID,
@@ -1174,7 +1289,10 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 			Description:     locDesc,
 		}, nil)
 		if locErr != nil {
-			publish(uploadSnapshot{done: true, newID: finalID, errMsg: fmt.Sprintf("主内容已上传，但推送语言 %s 失败: %v", lang, locErr), needsEULA: needsEULA || locRes.NeedsLegalAgreement})
+			publish(uploadSnapshot{done: true, newID: finalID, errMsg: uilang.Pick(
+				fmt.Sprintf("主内容已上传，但推送语言 %s 失败: %v", lang, locErr),
+				fmt.Sprintf("Primary content uploaded, but pushing language %s failed: %v", lang, locErr),
+			), needsEULA: needsEULA || locRes.NeedsLegalAgreement})
 			return
 		}
 		needsEULA = needsEULA || locRes.NeedsLegalAgreement
@@ -1182,7 +1300,7 @@ func (m *Model) runUploadWorker(item workshop.Item, changeNote, dllPath string, 
 
 	publish(uploadSnapshot{
 		done:      true,
-		status:    "上传完成",
+		status:    uilang.Pick("上传完成", "Upload complete"),
 		processed: 100,
 		total:     100,
 		newID:     finalID,
@@ -1216,9 +1334,15 @@ func (m *Model) OnWake() bool {
 		m.rebuildSyncCacheForSelected()
 		if syncSnap.manual {
 			if outOfSync > 0 {
-				m.toaster.Show("版本核对完成", fmt.Sprintf("发现 %d 个 Mod 有未推送改动。", outOfSync), ui.ToastWarning)
+				m.toaster.Show(m.tr("版本核对完成", "Sync check complete"), m.tr(
+					fmt.Sprintf("发现 %d 个 Mod 有未推送改动。", outOfSync),
+					fmt.Sprintf("%d mod(s) have unpushed changes.", outOfSync),
+				), ui.ToastWarning)
 			} else {
-				m.toaster.Show("版本核对完成", fmt.Sprintf("已核对 %d 个 Mod。", len(syncSnap.reports)), ui.ToastSuccess)
+				m.toaster.Show(m.tr("版本核对完成", "Sync check complete"), m.tr(
+					fmt.Sprintf("已核对 %d 个 Mod。", len(syncSnap.reports)),
+					fmt.Sprintf("Checked %d mod(s).", len(syncSnap.reports)),
+				), ui.ToastSuccess)
 			}
 		}
 	}
@@ -1235,9 +1359,9 @@ func (m *Model) OnWake() bool {
 		if snap.done {
 			m.uploading = false
 			if snap.errMsg != "" {
-				m.uploadStatus = "上传失败"
+				m.uploadStatus = m.tr("上传失败", "Upload failed")
 				m.lastUploadErr = snap.errMsg
-				m.toaster.Show("上传失败", snap.errMsg, ui.ToastError)
+				m.toaster.Show(m.tr("上传失败", "Upload failed"), snap.errMsg, ui.ToastError)
 			} else {
 				m.uploadStatus = snap.status
 				m.uploadProcessed = snap.processed
@@ -1246,9 +1370,9 @@ func (m *Model) OnWake() bool {
 				m.lastUploadErr = ""
 				m.rebuildDerivedCache()
 				if snap.needsEULA {
-					m.toaster.Show("上传成功（需同意协议）", "请在 Steam 中接受创意工坊法律协议。", ui.ToastWarning)
+					m.toaster.Show(m.tr("上传成功（需同意协议）", "Uploaded (EULA required)"), m.tr("请在 Steam 中接受创意工坊法律协议。", "Please accept the Steam Workshop Subscriber Agreement in Steam."), ui.ToastWarning)
 				} else {
-					m.toaster.Show("上传成功", snap.resultURL, ui.ToastSuccess)
+					m.toaster.Show(m.tr("上传成功", "Upload succeeded"), snap.resultURL, ui.ToastSuccess)
 				}
 				if it := m.selectedItem(); it != nil {
 					m.StartSyncCheck(it.FolderPath, false)

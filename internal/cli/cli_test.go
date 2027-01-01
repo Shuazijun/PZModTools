@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"pzmodtools/internal/steamugc"
+	"pzmodtools/internal/uilang"
 	"pzmodtools/internal/workshop"
 )
 
@@ -282,5 +283,131 @@ func TestCLIFullLifecycleJSON(t *testing.T) {
 	}
 	if _, exists, _ := workshop.ReadWorkshopI18n(filepath.Join(wsDir, "DemoMod")); exists {
 		t.Fatalf("expected workshop_i18n.json deleted after removing last translation")
+	}
+}
+
+func TestCLIBilingual(t *testing.T) {
+	orig := uilang.Current()
+	t.Cleanup(func() { uilang.Set(orig) })
+
+	wsDir := t.TempDir()
+	emptyWS := t.TempDir()
+	var out, errBuf bytes.Buffer
+
+	// Invalid --ui-lang returns code 2 (and JSON envelope with --json).
+	code := Run([]string{"--ui-lang", "invalid", "help"}, &out, &errBuf, nil)
+	if code != 2 {
+		t.Fatalf("expected exit 2 for invalid --ui-lang, got %d", code)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = Run([]string{"--ui-lang", "invalid", "list", "--json"}, &out, &errBuf, nil)
+	if code != 2 {
+		t.Fatalf("expected exit 2 for invalid --ui-lang --json, got %d", code)
+	}
+	resp, _ := decodeResp(t, out.Bytes())
+	if resp.OK || resp.Error == "" {
+		t.Fatalf("expected JSON error envelope for invalid --ui-lang, got %+v", resp)
+	}
+
+	// Help in EN and ZH.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"help", "--ui-lang", "en"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("help en failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Standalone Project Zomboid Steam Workshop Manager") {
+		t.Fatalf("expected English help text, got:\n%s", out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"help", "--ui-lang=zh"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("help zh failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "创意工坊独立管理工具") {
+		t.Fatalf("expected Chinese help text, got:\n%s", out.String())
+	}
+
+	// List on empty dir in EN and ZH.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"list", "--workshop-dir", emptyWS, "--ui-lang", "en"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("list en failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "No mods found") {
+		t.Fatalf("expected English empty list text, got:\n%s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"list", "--workshop-dir", emptyWS, "--ui-lang", "zh"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("list zh failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "未在") {
+		t.Fatalf("expected Chinese empty list text, got:\n%s", out.String())
+	}
+
+	// Scaffold one mod for validate / info / sync checks.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"new", "--workshop-dir", wsDir, "--folder", "LangMod", "--id", "LangModID", "--title", "Lang Mod", "--tags", "Build 42", "--ui-lang", "en"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("new en failed: %d %s %s", code, out.String(), errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Created mod:") {
+		t.Fatalf("expected English new text, got:\n%s", out.String())
+	}
+
+	// Validate EN / ZH.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"validate", "LangMod", "--workshop-dir", wsDir, "--ui-lang", "en"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("validate en failed: %d %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "Result: PASS") {
+		t.Fatalf("expected English validate text, got:\n%s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"validate", "LangMod", "--workshop-dir", wsDir, "--ui-lang", "zh"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("validate zh failed: %d %s", code, out.String())
+	}
+	if !strings.Contains(out.String(), "校验通过") {
+		t.Fatalf("expected Chinese validate text, got:\n%s", out.String())
+	}
+
+	// Info EN / ZH.
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"info", "LangMod", "--workshop-dir", wsDir, "--ui-lang", "en"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("info en failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "Valid:") || !strings.Contains(out.String(), "Folder:") {
+		t.Fatalf("expected English info text, got:\n%s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"info", "LangMod", "--workshop-dir", wsDir, "--ui-lang", "zh"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("info zh failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "校验通过:") || !strings.Contains(out.String(), "文件夹:") {
+		t.Fatalf("expected Chinese info text, got:\n%s", out.String())
+	}
+
+	// Sync EN / ZH (empty dir).
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sync", "--workshop-dir", emptyWS, "--offline", "--ui-lang", "en"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("sync en failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "No mods found to sync.") {
+		t.Fatalf("expected English sync text, got:\n%s", out.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	if code := Run([]string{"sync", "--workshop-dir", emptyWS, "--offline", "--ui-lang", "zh"}, &out, &errBuf, nil); code != 0 {
+		t.Fatalf("sync zh failed: %d %s", code, errBuf.String())
+	}
+	if !strings.Contains(out.String(), "未找到可核对的 Mod") {
+		t.Fatalf("expected Chinese sync text, got:\n%s", out.String())
 	}
 }

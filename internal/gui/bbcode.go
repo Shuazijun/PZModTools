@@ -3,6 +3,8 @@ package gui
 import (
 	"strings"
 
+	"pzmodtools/internal/uilang"
+
 	vmarkdown "github.com/vivaui/viva/markdown"
 )
 
@@ -30,6 +32,10 @@ type bbToken struct {
 // markdown.Document AST without passing through Markdown text (avoiding
 // CommonMark CJK punctuation edge cases like [b]中文：[/b]正文 or [b]/[/b]：说明).
 func parseBBCodeToDocument(src string) *vmarkdown.Document {
+	return parseBBCodeToDocumentForLang(src, uilang.Current())
+}
+
+func parseBBCodeToDocumentForLang(src string, lang uilang.Lang) *vmarkdown.Document {
 	doc := &vmarkdown.Document{}
 	if src == "" {
 		return doc
@@ -40,9 +46,57 @@ func parseBBCodeToDocument(src string) *vmarkdown.Document {
 	p := &bbParser{
 		doc:    doc,
 		tokens: tokenizeBBCode(norm),
+		lang:   lang,
 	}
 	p.parse()
 	return doc
+}
+
+// detectBBCodeWarnings flags BBCode tags that Steam Workshop descriptions
+// disable ([color]) or render inconsistently ([hr]) outside [noparse].
+func detectBBCodeWarnings(src string, lang uilang.Lang) string {
+	if src == "" {
+		return ""
+	}
+	tokens := tokenizeBBCode(src)
+	inNoParse := false
+	hasColor := false
+	hasHR := false
+	for _, tok := range tokens {
+		if tok.kind != bbTag {
+			continue
+		}
+		if tok.name == "noparse" {
+			inNoParse = !tok.closing
+			continue
+		}
+		if inNoParse {
+			continue
+		}
+		if tok.name == "color" && !tok.closing {
+			hasColor = true
+		}
+		if tok.name == "hr" && !tok.closing {
+			hasHR = true
+		}
+	}
+	if !hasColor && !hasHR {
+		return ""
+	}
+	var parts []string
+	if hasColor {
+		parts = append(parts, uilang.PickFor(lang,
+			"[color] 已被 Steam 官方禁用",
+			"[color] is disabled by Steam",
+		))
+	}
+	if hasHR {
+		parts = append(parts, uilang.PickFor(lang,
+			"[hr] 在工坊描述中表现不稳定，建议改用空行或 [h1]/[h2] 分段",
+			"[hr] is inconsistent in Workshop descriptions; prefer blank lines or [h1]/[h2]",
+		))
+	}
+	return uilang.PickFor(lang, "BBCode 兼容提示：", "BBCode note: ") + strings.Join(parts, uilang.PickFor(lang, "；", "; "))
 }
 
 type bbParser struct {
@@ -51,6 +105,7 @@ type bbParser struct {
 	pos        int
 	quoteDepth int
 	lists      []listCtx
+	lang       uilang.Lang
 
 	// Active inline state
 	boldCount    int
@@ -390,7 +445,7 @@ func (p *bbParser) applyInlineTag(tok bbToken) {
 			}
 		} else {
 			p.spoilerCount++
-			p.pushStyledText("[剧透] ", p.curStyle(), p.curLink())
+			p.pushStyledText(uilang.PickFor(p.lang, "[剧透] ", "[Spoiler] "), p.curStyle(), p.curLink())
 		}
 	case "url":
 		if tok.closing {
@@ -422,7 +477,7 @@ func (p *bbParser) applyInlineTag(tok bbToken) {
 			if raw, ok := p.readRawUntil("img"); ok {
 				dest := strings.TrimSpace(raw)
 				if vmarkdown.SafeLink(dest) {
-					p.pushStyledText("[图片] "+dest, p.curStyle(), dest)
+					p.pushStyledText(uilang.PickFor(p.lang, "[图片] ", "[Image] ")+dest, p.curStyle(), dest)
 				} else {
 					p.pushText(dest)
 				}
@@ -552,7 +607,7 @@ var knownBBTags = map[string]bool{
 	"b": true, "i": true, "u": true, "strike": true,
 	"list": true, "olist": true, "*": true,
 	"url": true, "img": true, "code": true, "quote": true,
-	"hr": true, "noparse": true, "spoiler": true,
+	"hr": true, "noparse": true, "spoiler": true, "color": true,
 	"table": true, "tr": true, "th": true, "td": true,
 }
 

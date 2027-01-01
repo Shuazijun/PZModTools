@@ -11,8 +11,9 @@ Project Zomboid（Build 42）创意工坊独立管理工具：**GUI + CLI + MCP 
 ## 核心功能
 
 - **新建 Build 42 Mod**：在 Workshop 目录下生成符合校验规则的目录骨架（`workshop.txt`、`512x512` `preview.png`、`Contents/mods/<id>/42/mod.info`、`common/`、`media/lua/{client,server,shared}/`）。
-- **编辑与原版规则预检**：扫描并编辑 `workshop.txt`（标题、Workshop ID、多行简介、标签、可见性），实时复刻游戏原版 `SteamWorkshopItem.validateContents()` 校验规则。
-- **原生 Steam BBCode 预览**：GUI 预览区直接将 `[h1]`/`[h2]`/`[h3]`、`[b]`/`[i]`/`[u]`/`[strike]`、`[list]`/`[olist]`/`[*]`、`[url]`、`[img]`、`[code]`、`[quote]`、`[hr]`、`[table]`/`[tr]`/`[th]`/`[td]`、`[noparse]`、`[spoiler]` 解析为渲染视图（正确处理中文标点边界，如 `[b]中文：[/b]`、`[b]/[/b]：`），支持一键切换查看源码。
+- **中/英双语界面与 CLI**：自动识别系统语言（或 `PZMODTOOLS_LANG` 环境变量），GUI 顶栏内置 `EN` / `中文` 一键切换（自动记忆到用户缓存目录），全部 CLI 子命令支持 `--ui-lang zh|en`；校验、同步、上传进度提示同步切换，CLI `--json` 字段名与 MCP 工具 Schema 保持英文稳定。
+- **编辑、原版规则预检与 Steam 字节上限**：扫描并编辑 `workshop.txt`（标题、Workshop ID、多行简介、标签、可见性），实时复刻游戏原版 `SteamWorkshopItem.validateContents()` 校验规则，并按 Steam 官方 UTF-8 字节上限校验标题（`128` 字节）与提交简介（`8000` 字节，含自动附加的 `Workshop ID:` / `Mod ID:` 行），同时覆盖 `workshop.txt` 与 `workshop_i18n.json`；GUI 编辑区实时显示字节计数并在超限时标红。
+- **原生 Steam BBCode 预览**：GUI 预览区直接将 `[h1]`/`[h2]`/`[h3]`、`[b]`/`[i]`/`[u]`/`[strike]`、`[list]`/`[olist]`/`[*]`、`[url]`、`[img]`、`[code]`、`[quote]`、`[hr]`、`[table]`/`[tr]`/`[th]`/`[td]`、`[noparse]`、`[spoiler]` 解析为渲染视图（正确处理中文标点边界，如 `[b]中文：[/b]`、`[b]/[/b]：`），支持一键切换查看源码，并主动提示 `[color]`（Steam 已禁用）与 `[hr]`（工坊描述表现不稳定）兼容性风险。
 - **多语言工坊标题与简介**：在 Mod 根目录 `workshop_i18n.json`（位于 `Contents/` 之外，不会混入模组文件）维护全部 **31 种 Steam 官方完整平台支持语言**（含韩语官方代码 `koreana`、`schinese`、`tchinese` 等）。上传时通过 `ISteamUGC::SetItemUpdateLanguage` 推送主语言完整内容，再以仅元数据模式（不重复上传 `Contents/` 与预览图）逐语言推送其余译文。
   > **Steam 官方回退规则**：玩家客户端语言无对应译文时，Steam 会自动回退显示 `english` 版本，建议始终保留 `english` 作为默认兜底。
 - **自动文件过滤与 `.workshopignore`（兼容 [ZBetterWorkshopUpload](https://github.com/zed-0xff/ZBetterWorkshopUpload)）**：自动排除开发残留文件（`.workshopignore`、`.DS_Store`、`.git*`、`.gradle`、`.idea`、`.vscode`、`*.log`、`*.tmp`、`*.swp`、`Thumbs.db`、`tmp`）；支持在 `<WorkshopDir>/.workshopignore`、`<Mod>/.workshopignore` 与 `Contents/` 子目录中编写递归 `.workshopignore`（`#` 注释、`/` 目录、`*`/`?`/`**` 通配符、`!` 反选）。仅在存在排除项时复制到临时目录上传，源文件夹零修改，无排除项时零拷贝直传。
@@ -33,7 +34,7 @@ Project Zomboid（Build 42）创意工坊独立管理工具：**GUI + CLI + MCP 
    - `PZ_GAME_DIR`
    - 常见 Steam 库路径（`C:\Program Files (x86)\Steam\...`、`C:\Program Files\Steam\...`、`D:`/`E:`/`F:\SteamLibrary\...`）与 `libraryfolders.vdf`
 
-> **界面语言说明**：当前桌面 GUI 与 CLI 文本提示为简体中文；CLI `--json` 字段名与 MCP 全部工具名称/Schema 为英文。
+> **界面语言优先级**：桌面 GUI、CLI 文本输出与校验/同步提示均支持**简体中文**与 **English**。优先级：`--ui-lang zh|en` > `PZMODTOOLS_LANG` > GUI 顶栏保存的偏好（`<UserCacheDir>/PZModTools/ui_lang.txt`）> `LC_ALL`/`LC_MESSAGES`/`LANG` > 操作系统 UI 语言。CLI `--json` 字段名与 MCP 全部工具名称/Schema 始终保持英文。
 
 ---
 
@@ -77,6 +78,10 @@ Project Zomboid（Build 42）创意工坊独立管理工具：**GUI + CLI + MCP 
 加上 `--json` 后，`stdout` 仅输出统一 JSON：`{"ok": bool, "command": string, "data": ..., "error": ...}`（上传进度自动分流至 `stderr`）。
 
 ```powershell
+# 临时指定 CLI 显示语言
+.\PZModTools.exe help --ui-lang en
+.\PZModTools.exe validate MyMod --ui-lang zh
+
 # 列出所有 Mod 及校验状态
 .\PZModTools.exe list --json
 

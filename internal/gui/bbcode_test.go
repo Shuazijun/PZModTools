@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 
+	"pzmodtools/internal/uilang"
+
 	vmarkdown "github.com/vivaui/viva/markdown"
 )
 
@@ -153,5 +155,19 @@ func TestParseBBCodeSampleMod(t *testing.T) {
 		if strings.Contains(all, leak) {
 			t.Errorf("leaked BBCode tag %q in rendered text:\n%s", leak, all)
 		}
+	}
+}
+
+func TestDetectBBCodeWarnings(t *testing.T) {
+	if w := detectBBCodeWarnings("[b]clean[/b][noparse][color=red][hr][/noparse]", uilang.EN); w != "" {
+		t.Fatalf("unexpected warning for noparse content: %q", w)
+	}
+	wEN := detectBBCodeWarnings("[color=red]x[/color][hr]", uilang.EN)
+	if !strings.Contains(wEN, "[color]") || !strings.Contains(wEN, "[hr]") {
+		t.Fatalf("unexpected EN warning: %q", wEN)
+	}
+	wZH := detectBBCodeWarnings("[color=red]x[/color]", uilang.ZH)
+	if !strings.Contains(wZH, "禁用") {
+		t.Fatalf("unexpected ZH warning: %q", wZH)
 	}
 }

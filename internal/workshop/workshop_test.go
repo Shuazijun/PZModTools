@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"pzmodtools/internal/uilang"
 )
 
 func TestWorkshopTxtRoundTrip(t *testing.T) {
@@ -213,5 +215,59 @@ func TestScanWorkshopDirSkipsDotDirs(t *testing.T) {
 	}
 	if !strings.HasSuffix(items[0].FolderPath, "alphaMod") {
 		t.Fatalf("unexpected path: %s", items[0].FolderPath)
+	}
+}
+
+func TestValidateSteamByteLimitsAndBilingual(t *testing.T) {
+	orig := uilang.Current()
+	t.Cleanup(func() { uilang.Set(orig) })
+
+	wsDir := t.TempDir()
+	it, err := ScaffoldNewMod(ScaffoldOptions{
+		WorkshopDir: wsDir,
+		FolderName:  "LimitMod",
+		ModID:       "LimitMod",
+		Title:       strings.Repeat("中", 45), // 135 UTF-8 bytes > 128
+		Description: strings.Repeat("a", MaxDescriptionBytes+10),
+		Tags:        []string{"Build 42"},
+		Visibility:  "private",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteWorkshopI18n(it.FolderPath, &WorkshopI18n{
+		DefaultLanguage: "english",
+		Translations: map[string]LocalizedText{
+			"schinese": {
+				Title:       strings.Repeat("测", 50),   // 150 UTF-8 bytes > 128
+				Description: strings.Repeat("文", 2700), // 8100 UTF-8 bytes > 8000
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	uilang.Set(uilang.ZH)
+	repZH := Validate(it)
+	codes := map[string]string{}
+	for _, iss := range repZH.Issues {
+		codes[iss.Code] = iss.Message
+	}
+	for _, want := range []string{"TitleTooLong", "DescriptionTooLong", "LocalizedTitleTooLong", "LocalizedDescriptionTooLong"} {
+		msg, ok := codes[want]
+		if !ok {
+			t.Fatalf("missing issue %s in %+v", want, repZH.Issues)
+		}
+		if !strings.Contains(msg, "字节") {
+			t.Errorf("expected Chinese message for %s, got %q", want, msg)
+		}
+	}
+
+	uilang.Set(uilang.EN)
+	repEN := Validate(it)
+	for _, iss := range repEN.Issues {
+		if iss.Code == "TitleTooLong" && !strings.Contains(iss.Message, "bytes") {
+			t.Errorf("expected English message for TitleTooLong, got %q", iss.Message)
+		}
 	}
 }

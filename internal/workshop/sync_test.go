@@ -6,8 +6,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"pzmodtools/internal/uilang"
 )
 
 func writeTestFile(t *testing.T, path, content string, modTime time.Time) {
@@ -274,6 +277,20 @@ func TestCheckSyncBatchStatuses(t *testing.T) {
 	}
 	if r := reps[unpubItem.FolderPath]; r.Status != SyncUnpublished {
 		t.Fatalf("expected unpubItem SyncUnpublished, got %+v", r)
+	}
+
+	// Verify bilingual summary output.
+	origLang := uilang.Current()
+	t.Cleanup(func() { uilang.Set(origLang) })
+	uilang.Set(uilang.EN)
+	enRep := buildSyncReport(unpubItem, "", nil, nil, "", DefaultFilterOptions(), baseTime.Unix())
+	if !strings.Contains(enRep.Summary, "Workshop ID") {
+		t.Errorf("expected English summary, got %q", enRep.Summary)
+	}
+	uilang.Set(uilang.ZH)
+	zhRep := buildSyncReport(unpubItem, "", nil, nil, "", DefaultFilterOptions(), baseTime.Unix())
+	if !strings.Contains(zhRep.Summary, "尚未绑定") {
+		t.Errorf("expected Chinese summary, got %q", zhRep.Summary)
 	}
 }
 

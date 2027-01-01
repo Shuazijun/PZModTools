@@ -12,6 +12,7 @@ import (
 	"time"
 	"unsafe"
 
+	"pzmodtools/internal/uilang"
 	"pzmodtools/internal/workshop"
 )
 
@@ -71,7 +72,10 @@ type windowsClient struct {
 func OpenClient(steamDLLPath string) (Publisher, error) {
 	dllPath := workshop.DetectSteamDLL(steamDLLPath, "")
 	if dllPath == "" {
-		return nil, fmt.Errorf("未找到 steam_api64.dll；请指定 --steam-dll 或设置 PZ_GAME_DIR 环境变量")
+		return nil, fmt.Errorf("%s", uilang.Pick(
+			"未找到 steam_api64.dll；请指定 --steam-dll 或设置 PZ_GAME_DIR 环境变量",
+			"steam_api64.dll not found; pass --steam-dll or set PZ_GAME_DIR",
+		))
 	}
 
 	_ = os.Setenv("SteamAppId", strconv.FormatUint(uint64(AppID), 10))
@@ -79,7 +83,7 @@ func OpenClient(steamDLLPath string) (Publisher, error) {
 
 	dll := syscall.NewLazyDLL(dllPath)
 	if err := dll.Load(); err != nil {
-		return nil, fmt.Errorf("加载 %s 失败: %w", dllPath, err)
+		return nil, fmt.Errorf(uilang.Pick("加载 %s 失败: %w", "failed to load %s: %w"), dllPath, err)
 	}
 
 	c := &windowsClient{
@@ -112,14 +116,20 @@ func OpenClient(steamDLLPath string) (Publisher, error) {
 		if msg == "" && callErr != syscall.Errno(0) {
 			msg = callErr.Error()
 		}
-		return nil, fmt.Errorf("SteamAPI_InitFlat 失败 (code=%d): %s（请确保 Steam 客户端已启动并登录，且账号拥有 Project Zomboid）", int32(r1), msg)
+		return nil, fmt.Errorf(uilang.Pick(
+			"SteamAPI_InitFlat 失败 (code=%d): %s（请确保 Steam 客户端已启动并登录，且账号拥有 Project Zomboid）",
+			"SteamAPI_InitFlat failed (code=%d): %s (ensure Steam is running, logged in, and owns Project Zomboid)",
+		), int32(r1), msg)
 	}
 
 	ugc, _, _ := c.procSteamUGCv021.Call()
 	utils, _, _ := c.procSteamUtilsv010.Call()
 	if ugc == 0 || utils == 0 {
 		c.procShutdown.Call()
-		return nil, fmt.Errorf("获取 Steamworks 接口失败 (ugc=0x%x, utils=0x%x)", ugc, utils)
+		return nil, fmt.Errorf(uilang.Pick(
+			"获取 Steamworks 接口失败 (ugc=0x%x, utils=0x%x)",
+			"failed to acquire Steamworks interfaces (ugc=0x%x, utils=0x%x)",
+		), ugc, utils)
 	}
 	c.ugc = ugc
 	c.utils = utils
@@ -138,7 +148,7 @@ func (c *windowsClient) Close() error {
 func (c *windowsClient) CreateItem(ctx context.Context) (uint64, bool, error) {
 	handle, _, _ := c.procCreateItem.Call(c.ugc, uintptr(AppID), uintptr(workshopFileTypeCommunity))
 	if uint64(handle) == 0 {
-		return 0, false, fmt.Errorf("SteamAPI_ISteamUGC_CreateItem 返回空句柄")
+		return 0, false, fmt.Errorf("%s", uilang.Pick("SteamAPI_ISteamUGC_CreateItem 返回空句柄", "SteamAPI_ISteamUGC_CreateItem returned null handle"))
 	}
 
 	var res createItemResult
@@ -146,18 +156,21 @@ func (c *windowsClient) CreateItem(ctx context.Context) (uint64, bool, error) {
 		return 0, false, err
 	}
 	if res.Result != 1 {
-		return 0, res.NeedsLegalAgreement, fmt.Errorf("创建工坊物品失败: %s (code=%d)", EResultName(res.Result), res.Result)
+		return 0, res.NeedsLegalAgreement, fmt.Errorf(uilang.Pick(
+			"创建工坊物品失败: %s (code=%d)",
+			"failed to create Workshop item: %s (code=%d)",
+		), EResultName(res.Result), res.Result)
 	}
 	return res.PublishedFileID, res.NeedsLegalAgreement, nil
 }
 
 func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onProgress func(UploadProgress)) (UploadResult, error) {
 	if req.PublishedFileID == 0 {
-		return UploadResult{}, fmt.Errorf("PublishedFileID 不能为空")
+		return UploadResult{}, fmt.Errorf("%s", uilang.Pick("PublishedFileID 不能为空", "PublishedFileID is required"))
 	}
 	updateHandle, _, _ := c.procStartItemUpdate.Call(c.ugc, uintptr(AppID), uintptr(req.PublishedFileID))
 	if uint64(updateHandle) == 0 {
-		return UploadResult{}, fmt.Errorf("SteamAPI_ISteamUGC_StartItemUpdate 返回空句柄")
+		return UploadResult{}, fmt.Errorf("%s", uilang.Pick("SteamAPI_ISteamUGC_StartItemUpdate 返回空句柄", "SteamAPI_ISteamUGC_StartItemUpdate returned null handle"))
 	}
 
 	if req.Language != "" {
@@ -165,18 +178,18 @@ func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onP
 		r1, _, _ := c.procSetItemLanguage.Call(c.ugc, updateHandle, uintptr(unsafe.Pointer(&langBytes[0])))
 		runtime.KeepAlive(langBytes)
 		if byte(r1) == 0 {
-			return UploadResult{}, fmt.Errorf("SetItemUpdateLanguage 失败: %s", req.Language)
+			return UploadResult{}, fmt.Errorf(uilang.Pick("SetItemUpdateLanguage 失败: %s", "SetItemUpdateLanguage failed: %s"), req.Language)
 		}
 	}
 
 	titleBytes := toCStr(req.Title)
 	if r1, _, _ := c.procSetItemTitle.Call(c.ugc, updateHandle, uintptr(unsafe.Pointer(&titleBytes[0]))); byte(r1) == 0 {
-		return UploadResult{}, fmt.Errorf("SetItemTitle 失败")
+		return UploadResult{}, fmt.Errorf("%s", uilang.Pick("SetItemTitle 失败", "SetItemTitle failed"))
 	}
 
 	descBytes := toCStr(req.Description)
 	if r1, _, _ := c.procSetItemDesc.Call(c.ugc, updateHandle, uintptr(unsafe.Pointer(&descBytes[0]))); byte(r1) == 0 {
-		return UploadResult{}, fmt.Errorf("SetItemDescription 失败")
+		return UploadResult{}, fmt.Errorf("%s", uilang.Pick("SetItemDescription 失败", "SetItemDescription failed"))
 	}
 	runtime.KeepAlive(titleBytes)
 	runtime.KeepAlive(descBytes)
@@ -184,7 +197,7 @@ func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onP
 	var contentBytes, previewBytes []byte
 	if !req.MetadataOnly {
 		if r1, _, _ := c.procSetItemVis.Call(c.ugc, updateHandle, uintptr(req.Visibility)); byte(r1) == 0 {
-			return UploadResult{}, fmt.Errorf("SetItemVisibility 失败")
+			return UploadResult{}, fmt.Errorf("%s", uilang.Pick("SetItemVisibility 失败", "SetItemVisibility failed"))
 		}
 
 		// Set tags while keeping backing C-string slices and pointer array pinned.
@@ -206,14 +219,14 @@ func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onP
 		if req.ContentDir != "" {
 			contentBytes = toCStr(req.ContentDir)
 			if r1, _, _ := c.procSetItemContent.Call(c.ugc, updateHandle, uintptr(unsafe.Pointer(&contentBytes[0]))); byte(r1) == 0 {
-				return UploadResult{}, fmt.Errorf("SetItemContent 失败: %s", req.ContentDir)
+				return UploadResult{}, fmt.Errorf(uilang.Pick("SetItemContent 失败: %s", "SetItemContent failed: %s"), req.ContentDir)
 			}
 		}
 
 		if req.PreviewFile != "" {
 			previewBytes = toCStr(req.PreviewFile)
 			if r1, _, _ := c.procSetItemPreview.Call(c.ugc, updateHandle, uintptr(unsafe.Pointer(&previewBytes[0]))); byte(r1) == 0 {
-				return UploadResult{}, fmt.Errorf("SetItemPreview 失败: %s", req.PreviewFile)
+				return UploadResult{}, fmt.Errorf(uilang.Pick("SetItemPreview 失败: %s", "SetItemPreview failed: %s"), req.PreviewFile)
 			}
 		}
 	}
@@ -224,7 +237,7 @@ func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onP
 	runtime.KeepAlive(previewBytes)
 	runtime.KeepAlive(noteBytes)
 	if uint64(apiCall) == 0 {
-		return UploadResult{}, fmt.Errorf("SteamAPI_ISteamUGC_SubmitItemUpdate 返回空句柄")
+		return UploadResult{}, fmt.Errorf("%s", uilang.Pick("SteamAPI_ISteamUGC_SubmitItemUpdate 返回空句柄", "SteamAPI_ISteamUGC_SubmitItemUpdate returned null handle"))
 	}
 
 	var res submitItemUpdateResult
@@ -250,7 +263,10 @@ func (c *windowsClient) SubmitUpdate(ctx context.Context, req UploadRequest, onP
 		return UploadResult{
 			PublishedFileID:     req.PublishedFileID,
 			NeedsLegalAgreement: res.NeedsLegalAgreement,
-		}, fmt.Errorf("提交工坊更新失败: %s (code=%d)", EResultName(res.Result), res.Result)
+		}, fmt.Errorf(uilang.Pick(
+			"提交工坊更新失败: %s (code=%d)",
+			"failed to submit Workshop update: %s (code=%d)",
+		), EResultName(res.Result), res.Result)
 	}
 	id := res.PublishedFileID
 	if id == 0 {
@@ -277,12 +293,18 @@ func (c *windowsClient) waitAPICall(ctx context.Context, apiCall uint64, callbac
 		if byte(done) != 0 {
 			if failed != 0 {
 				reason, _, _ := c.procGetAPICallFail.Call(c.utils, uintptr(apiCall))
-				return fmt.Errorf("Steam API 调用失败 (callback=%d, reason=%d)", callbackID, int32(reason))
+				return fmt.Errorf(uilang.Pick(
+					"Steam API 调用失败 (callback=%d, reason=%d)",
+					"Steam API call failed (callback=%d, reason=%d)",
+				), callbackID, int32(reason))
 			}
 			var resFailed byte
 			ok, _, _ := c.procGetAPICallRes.Call(c.utils, uintptr(apiCall), uintptr(outPtr), uintptr(outSize), uintptr(callbackID), uintptr(unsafe.Pointer(&resFailed)))
 			if byte(ok) == 0 || resFailed != 0 {
-				return fmt.Errorf("读取 Steam API 调用结果失败 (callback=%d, failed=%d)", callbackID, resFailed)
+				return fmt.Errorf(uilang.Pick(
+					"读取 Steam API 调用结果失败 (callback=%d, failed=%d)",
+					"failed to read Steam API call result (callback=%d, failed=%d)",
+				), callbackID, resFailed)
 			}
 			return nil
 		}

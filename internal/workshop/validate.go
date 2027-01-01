@@ -7,9 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"pzmodtools/internal/uilang"
 )
 
-const MaxPreviewBytes int64 = 1024000
+const (
+	MaxPreviewBytes     int64 = 1024000
+	MaxTitleBytes             = 128
+	MaxDescriptionBytes       = 8000
+)
 
 // ValidationIssue describes a single rule violation matching SteamWorkshopItem.validateContents().
 type ValidationIssue struct {
@@ -68,13 +74,13 @@ func ValidateWithFilter(item *Item, opts FilterOptions) *ValidationReport {
 	contentDir := item.ContentFolder()
 	info, err := os.Stat(contentDir)
 	if err != nil || !info.IsDir() {
-		report.add("MissingContents", "缺少 Contents/ 目录", contentDir)
+		report.add("MissingContents", uilang.Pick("缺少 Contents/ 目录", "Missing Contents/ directory"), contentDir)
 		return report
 	}
 
 	cf, err := NewContentFilter(item, opts)
 	if err != nil {
-		report.add("IOError", "读取过滤规则失败: "+err.Error(), item.FolderPath)
+		report.add("IOError", uilang.Pick("读取过滤规则失败: ", "Failed to read filter rules: ")+err.Error(), item.FolderPath)
 		cf, _ = NewContentFilter(nil, FilterOptions{Disabled: true})
 	}
 
@@ -84,7 +90,7 @@ func ValidateWithFilter(item *Item, opts FilterOptions) *ValidationReport {
 	// Validate Contents/ top level
 	entries, err := os.ReadDir(contentDir)
 	if err != nil {
-		report.add("IOError", "无法读取 Contents/ 目录: "+err.Error(), contentDir)
+		report.add("IOError", uilang.Pick("无法读取 Contents/ 目录: ", "Failed to read Contents/ directory: ")+err.Error(), contentDir)
 		return report
 	}
 	includedTop := 0
@@ -96,7 +102,7 @@ func ValidateWithFilter(item *Item, opts FilterOptions) *ValidationReport {
 		includedTop++
 		full := filepath.Join(contentDir, e.Name())
 		if !e.IsDir() {
-			report.add("FileNotAllowedInContents", "Contents/ 下不允许直接放置文件", full)
+			report.add("FileNotAllowedInContents", uilang.Pick("Contents/ 下不允许直接放置文件", "Files are not allowed directly under Contents/"), full)
 			continue
 		}
 		switch e.Name() {
@@ -105,11 +111,11 @@ func ValidateWithFilter(item *Item, opts FilterOptions) *ValidationReport {
 		case "mods":
 			validateModsFolder(full, cf, report)
 		default:
-			report.add("FolderNotAllowedInContents", "Contents/ 下只允许 buildings/、creative/、mods/ 子目录", full)
+			report.add("FolderNotAllowedInContents", uilang.Pick("Contents/ 下只允许 buildings/、creative/、mods/ 子目录", "Only buildings/, creative/, and mods/ subdirectories are allowed under Contents/"), full)
 		}
 	}
 	if includedTop == 0 {
-		report.add("EmptyContentsFolder", "Contents/ 目录为空", contentDir)
+		report.add("EmptyContentsFolder", uilang.Pick("Contents/ 目录为空", "Contents/ directory is empty"), contentDir)
 	}
 
 	// Recursive forbidden file type check across Contents/
@@ -119,43 +125,88 @@ func ValidateWithFilter(item *Item, opts FilterOptions) *ValidationReport {
 	item.MapFolders = report.MapFolders
 	item.HasMod = report.HasMod
 	item.HasMap = report.HasMap
+
+	validateSteamLimits(item, report)
 	return report
+}
+
+func validateSteamLimits(item *Item, report *ValidationReport) {
+	if len(item.Title) > MaxTitleBytes {
+		report.add("TitleTooLong", uilang.Pick(
+			fmt.Sprintf("标题超过 Steam 官方 UTF-8 上限（%d > %d 字节）", len(item.Title), MaxTitleBytes),
+			fmt.Sprintf("Title exceeds Steam UTF-8 limit (%d > %d bytes)", len(item.Title), MaxTitleBytes),
+		), item.WorkshopTxtPath())
+	}
+	submitDesc := item.SubmitDescription()
+	if len(submitDesc) > MaxDescriptionBytes {
+		report.add("DescriptionTooLong", uilang.Pick(
+			fmt.Sprintf("提交描述超过 Steam 官方 UTF-8 上限（%d > %d 字节，含自动附加 ID）", len(submitDesc), MaxDescriptionBytes),
+			fmt.Sprintf("Submit description exceeds Steam UTF-8 limit (%d > %d bytes, including appended IDs)", len(submitDesc), MaxDescriptionBytes),
+		), item.WorkshopTxtPath())
+	}
+	if i18n, exists, err := ReadWorkshopI18n(item.FolderPath); err == nil && exists && i18n != nil {
+		i18nPath := WorkshopI18nPath(item.FolderPath)
+		for _, lang := range i18n.OrderedLanguages() {
+			loc := i18n.Translations[lang]
+			if len(loc.Title) > MaxTitleBytes {
+				report.add("LocalizedTitleTooLong", uilang.Pick(
+					fmt.Sprintf("多语言标题 [%s] 超过 Steam UTF-8 上限（%d > %d 字节）", lang, len(loc.Title), MaxTitleBytes),
+					fmt.Sprintf("Localized title [%s] exceeds Steam UTF-8 limit (%d > %d bytes)", lang, len(loc.Title), MaxTitleBytes),
+				), i18nPath)
+			}
+			if strings.TrimSpace(loc.Description) != "" {
+				locDesc := item.SubmitDescriptionFor(loc.Description)
+				if len(locDesc) > MaxDescriptionBytes {
+					report.add("LocalizedDescriptionTooLong", uilang.Pick(
+						fmt.Sprintf("多语言提交描述 [%s] 超过 Steam UTF-8 上限（%d > %d 字节，含自动附加 ID）", lang, len(locDesc), MaxDescriptionBytes),
+						fmt.Sprintf("Localized submit description [%s] exceeds Steam UTF-8 limit (%d > %d bytes, including appended IDs)", lang, len(locDesc), MaxDescriptionBytes),
+					), i18nPath)
+				}
+			}
+		}
+	}
 }
 
 func validatePreview(path string, report *ValidationReport) {
 	info, err := os.Stat(path)
 	if err != nil || info.IsDir() {
-		report.add("PreviewNotFound", "缺少 preview.png 预览图", path)
+		report.add("PreviewNotFound", uilang.Pick("缺少 preview.png 预览图", "Missing preview.png image"), path)
 		return
 	}
 	report.PreviewBytes = info.Size()
 	if info.Size() > MaxPreviewBytes {
-		report.add("PreviewFileSize", fmt.Sprintf("preview.png 体积超出限制（%d > %d 字节）", info.Size(), MaxPreviewBytes), path)
+		report.add("PreviewFileSize", uilang.Pick(
+			fmt.Sprintf("preview.png 体积超出限制（%d > %d 字节）", info.Size(), MaxPreviewBytes),
+			fmt.Sprintf("preview.png exceeds size limit (%d > %d bytes)", info.Size(), MaxPreviewBytes),
+		), path)
 	}
 
 	f, err := os.Open(path)
 	if err != nil {
-		report.add("PreviewFormat", "无法读取 preview.png: "+err.Error(), path)
+		report.add("PreviewFormat", uilang.Pick("无法读取 preview.png: ", "Failed to read preview.png: ")+err.Error(), path)
 		return
 	}
 	defer f.Close()
 
 	cfg, err := png.DecodeConfig(f)
 	if err != nil {
-		report.add("PreviewFormat", "preview.png 不是有效的 PNG 图片: "+err.Error(), path)
+		report.add("PreviewFormat", uilang.Pick("preview.png 不是有效的 PNG 图片: ", "preview.png is not a valid PNG image: ")+err.Error(), path)
 		return
 	}
 	report.PreviewWidth = cfg.Width
 	report.PreviewHeight = cfg.Height
 	if cfg.Width != cfg.Height || (cfg.Width != 256 && cfg.Width != 512) {
-		report.add("PreviewDimensions", fmt.Sprintf("preview.png 尺寸必须为 256x256 或 512x512（当前 %dx%d）", cfg.Width, cfg.Height), path)
+		report.add("PreviewDimensions", uilang.Pick(
+			fmt.Sprintf("preview.png 尺寸必须为 256x256 或 512x512（当前 %dx%d）", cfg.Width, cfg.Height),
+			fmt.Sprintf("preview.png must be 256x256 or 512x512 (got %dx%d)", cfg.Width, cfg.Height),
+		), path)
 	}
 }
 
 func validateModsFolder(dir string, cf *ContentFilter, report *ValidationReport) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		report.add("IOError", "无法读取 mods/ 目录: "+err.Error(), dir)
+		report.add("IOError", uilang.Pick("无法读取 mods/ 目录: ", "Failed to read mods/ directory: ")+err.Error(), dir)
 		return
 	}
 	atLeastOneMod := false
@@ -166,14 +217,14 @@ func validateModsFolder(dir string, cf *ContentFilter, report *ValidationReport)
 		}
 		full := filepath.Join(dir, e.Name())
 		if !e.IsDir() {
-			report.add("FileNotAllowedInMods", "Contents/mods/ 下不允许直接放置文件", full)
+			report.add("FileNotAllowedInMods", uilang.Pick("Contents/mods/ 下不允许直接放置文件", "Files are not allowed directly under Contents/mods/"), full)
 			continue
 		}
 		validateModFolder(full, report)
 		atLeastOneMod = true
 	}
 	if !atLeastOneMod {
-		report.add("EmptyModsFolder", "Contents/mods/ 目录为空", dir)
+		report.add("EmptyModsFolder", uilang.Pick("Contents/mods/ 目录为空", "Contents/mods/ directory is empty"), dir)
 		return
 	}
 	report.HasMod = true
@@ -182,7 +233,7 @@ func validateModsFolder(dir string, cf *ContentFilter, report *ValidationReport)
 func validateModFolder(dir string, report *ValidationReport) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
-		report.add("IOError", "无法读取 Mod 目录: "+err.Error(), dir)
+		report.add("IOError", uilang.Pick("无法读取 Mod 目录: ", "Failed to read mod directory: ")+err.Error(), dir)
 		return
 	}
 	foundModInfo := false
@@ -211,9 +262,15 @@ func validateModFolder(dir string, report *ValidationReport) {
 		// Check root mod.info to give a clearer hint for legacy/B41 mods.
 		rootInfo := filepath.Join(dir, "mod.info")
 		if fileExists(rootInfo) {
-			report.add("MissingModDotInfo", "Build 42 要求在 common/mod.info 或版本目录（如 42/mod.info）中提供 mod.info（仅发现根目录 mod.info）", rootInfo)
+			report.add("MissingModDotInfo", uilang.Pick(
+				"Build 42 要求在 common/mod.info 或版本目录（如 42/mod.info）中提供 mod.info（仅发现根目录 mod.info）",
+				"Build 42 requires mod.info in common/mod.info or a version folder (e.g. 42/mod.info); only root mod.info was found",
+			), rootInfo)
 		} else {
-			report.add("MissingModDotInfo", "缺少 common/mod.info 或版本目录（如 42/mod.info）", dir)
+			report.add("MissingModDotInfo", uilang.Pick(
+				"缺少 common/mod.info 或版本目录（如 42/mod.info）",
+				"Missing common/mod.info or version folder (e.g. 42/mod.info)",
+			), dir)
 		}
 	}
 }
@@ -243,7 +300,7 @@ func isVersionDirName(name string) bool {
 func validateModDotInfo(path string, report *ValidationReport) bool {
 	f, err := os.Open(path)
 	if err != nil {
-		report.add("MissingModDotInfo", "无法打开 mod.info: "+err.Error(), path)
+		report.add("MissingModDotInfo", uilang.Pick("无法打开 mod.info: ", "Failed to open mod.info: ")+err.Error(), path)
 		return false
 	}
 	defer f.Close()
@@ -258,11 +315,11 @@ func validateModDotInfo(path string, report *ValidationReport) bool {
 		}
 	}
 	if err := sc.Err(); err != nil {
-		report.add("IOError", "读取 mod.info 失败: "+err.Error(), path)
+		report.add("IOError", uilang.Pick("读取 mod.info 失败: ", "Failed to read mod.info: ")+err.Error(), path)
 		return false
 	}
 	if modID == "" {
-		report.add("InvalidModDotInfo", "mod.info 中缺少有效的 id= 字段", path)
+		report.add("InvalidModDotInfo", uilang.Pick("mod.info 中缺少有效的 id= 字段", "Missing valid id= field in mod.info"), path)
 		return false
 	}
 	if !containsString(report.ModIDs, modID) {
@@ -278,7 +335,7 @@ func validateMediaFolder(dir string, report *ValidationReport) {
 	}
 	entries, err := os.ReadDir(mapsDir)
 	if err != nil {
-		report.add("IOError", "无法读取 maps/ 目录: "+err.Error(), mapsDir)
+		report.add("IOError", uilang.Pick("无法读取 maps/ 目录: ", "Failed to read maps/ directory: ")+err.Error(), mapsDir)
 		return
 	}
 	atLeastOneMap := false
@@ -289,7 +346,7 @@ func validateMediaFolder(dir string, report *ValidationReport) {
 		mapDir := filepath.Join(mapsDir, e.Name())
 		mapInfo := filepath.Join(mapDir, "map.info")
 		if !fileExists(mapInfo) {
-			report.add("MissingMapDotInfo", "地图目录缺少 map.info", mapDir)
+			report.add("MissingMapDotInfo", uilang.Pick("地图目录缺少 map.info", "Map directory is missing map.info"), mapDir)
 		} else if !containsString(report.MapFolders, e.Name()) {
 			report.MapFolders = append(report.MapFolders, e.Name())
 		}
@@ -303,7 +360,7 @@ func validateMediaFolder(dir string, report *ValidationReport) {
 func validateFileTypes(root string, cf *ContentFilter, report *ValidationReport) {
 	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
 		if err != nil {
-			report.add("IOError", "遍历目录失败: "+err.Error(), path)
+			report.add("IOError", uilang.Pick("遍历目录失败: ", "Failed to walk directory: ")+err.Error(), path)
 			return nil
 		}
 		rel, relErr := filepath.Rel(root, path)
@@ -331,14 +388,17 @@ func validateFileTypes(root string, cf *ContentFilter, report *ValidationReport)
 		}
 		for _, ext := range forbiddenExts {
 			if strings.HasSuffix(name, ext) {
-				report.add("FileTypeNotAllowed", fmt.Sprintf("禁止包含 %s 类型文件", ext), path)
+				report.add("FileTypeNotAllowed", uilang.Pick(
+					fmt.Sprintf("禁止包含 %s 类型文件", ext),
+					fmt.Sprintf("Forbidden file type %s is not allowed", ext),
+				), path)
 				break
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		report.add("IOError", "检查文件类型失败: "+err.Error(), root)
+		report.add("IOError", uilang.Pick("检查文件类型失败: ", "Failed to check file types: ")+err.Error(), root)
 	}
 }
 

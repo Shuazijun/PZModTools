@@ -22,6 +22,7 @@
 | `PZ_STEAM_DLL` | Explicit path to `steam_api64.dll` (overrides auto-detection). |
 | `PZ_STEAM_WORKSHOP_DIR` | Steam workshop cache root containing `appworkshop_108600.acf` and `content/108600/`. |
 | `PZ_EXCLUDE_PATTERNS` | Optional semicolon-separated global exclude globs (e.g. `*.bak;*.psd`). |
+| `PZMODTOOLS_LANG` | Optional UI/CLI/message language override (`zh` or `en`; defaults to saved GUI choice or OS UI language). |
 
 ---
 

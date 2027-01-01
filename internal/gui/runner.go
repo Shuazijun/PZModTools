@@ -1,6 +1,8 @@
 package gui
 
 import (
+	"pzmodtools/internal/uilang"
+
 	"github.com/vivaui/viva/app"
 	"github.com/vivaui/viva/ui"
 	"github.com/vivaui/viva/ui/desktop"
@@ -20,7 +22,7 @@ func Run(opts Options) error {
 		Invalidator: inv,
 	}
 	appCfg := app.Config{
-		Title:               "PZModTools - Project Zomboid 创意工坊工具",
+		Title:               uilang.Pick("PZModTools - Project Zomboid 创意工坊工具", "PZModTools - Project Zomboid Workshop Manager"),
 		Class:               "PZModTools.App",
 		TaskbarRelaunchName: "PZModTools",
 		Icon:                loadWindowIcon(),

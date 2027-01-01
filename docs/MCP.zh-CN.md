@@ -22,6 +22,7 @@
 | `PZ_STEAM_DLL` | 显式指定 `steam_api64.dll` 路径（覆盖自动检测）。 |
 | `PZ_STEAM_WORKSHOP_DIR` | Steam 工坊缓存根目录（含 `appworkshop_108600.acf` 与 `content/108600/`）。 |
 | `PZ_EXCLUDE_PATTERNS` | 可选全局附加排除规则（分号分隔，例如 `*.bak;*.psd`）。 |
+| `PZMODTOOLS_LANG` | 可选界面/CLI/校验与同步提示语言覆盖（`zh` 或 `en`；默认跟随 GUI 保存偏好或系统语言）。 |
 
 ---
 

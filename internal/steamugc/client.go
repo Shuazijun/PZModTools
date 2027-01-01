@@ -3,6 +3,8 @@ package steamugc
 import (
 	"context"
 	"fmt"
+
+	"pzmodtools/internal/uilang"
 )
 
 const (
@@ -64,19 +66,19 @@ type Publisher interface {
 func UpdateStatusName(status uint32) string {
 	switch status {
 	case UpdateStatusInvalid:
-		return "等待响应..."
+		return uilang.Pick("等待响应...", "Waiting for Steam...")
 	case UpdateStatusPreparingConfig:
-		return "正在准备配置..."
+		return uilang.Pick("正在准备配置...", "Preparing config...")
 	case UpdateStatusPreparingContent:
-		return "正在扫描上传内容..."
+		return uilang.Pick("正在扫描上传内容...", "Preparing content...")
 	case UpdateStatusUploadingContent:
-		return "正在上传 Mod 内容..."
+		return uilang.Pick("正在上传 Mod 内容...", "Uploading mod content...")
 	case UpdateStatusUploadingPreviewFile:
-		return "正在上传预览图..."
+		return uilang.Pick("正在上传预览图...", "Uploading preview image...")
 	case UpdateStatusCommittingChanges:
-		return "正在提交变更..."
+		return uilang.Pick("正在提交变更...", "Committing changes...")
 	default:
-		return fmt.Sprintf("状态 %d", status)
+		return uilang.Pick(fmt.Sprintf("状态 %d", status), fmt.Sprintf("Status %d", status))
 	}
 }
 

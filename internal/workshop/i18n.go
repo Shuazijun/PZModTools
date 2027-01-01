@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"pzmodtools/internal/uilang"
 )
 
 // I18nFileName stores optional multi-language Steam Workshop titles/descriptions
@@ -112,6 +114,9 @@ func SteamLanguageCodes() []string {
 // SteamLanguageLabel returns the human-readable label for a Steam API language code.
 func SteamLanguageLabel(code string) string {
 	norm := strings.ToLower(strings.TrimSpace(code))
+	if norm == "english" {
+		return uilang.Pick("English (英语)", "English")
+	}
 	for _, l := range SteamLanguages {
 		if l.Code == norm {
 			return l.Label

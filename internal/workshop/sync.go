@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"pzmodtools/internal/uilang"
 )
 
 const (
@@ -457,7 +459,7 @@ func buildSyncReport(it *Item, steamWSDir string, acfItems map[string]ACFItemMet
 
 	if rep.WorkshopID == "" {
 		rep.Status = SyncUnpublished
-		rep.Summary = "尚未绑定 Workshop ID（首次发布将创建新物品）"
+		rep.Summary = uilang.Pick("尚未绑定 Workshop ID（首次发布将创建新物品）", "No Workshop ID assigned (first upload creates a new item)")
 		return rep
 	}
 
@@ -536,10 +538,11 @@ func buildSyncReport(it *Item, steamWSDir string, acfItems map[string]ACFItemMet
 	}
 
 	if cacheHashErr != nil {
+		msg := uilang.Pick("缓存读取失败: ", "Failed to read cache: ") + cacheHashErr.Error()
 		if rep.OnlineError != "" {
-			rep.OnlineError += "; 缓存读取失败: " + cacheHashErr.Error()
+			rep.OnlineError += "; " + msg
 		} else {
-			rep.OnlineError = "缓存读取失败: " + cacheHashErr.Error()
+			rep.OnlineError = msg
 		}
 	}
 
@@ -554,7 +557,10 @@ func buildSyncReport(it *Item, steamWSDir string, acfItems map[string]ACFItemMet
 	switch {
 	case rep.CacheStale:
 		rep.Status = SyncCacheStale
-		rep.Summary = "本地 Steam 订阅缓存落后于工坊最新版本，请等待 Steam 更新后重新核对"
+		rep.Summary = uilang.Pick(
+			"本地 Steam 订阅缓存落后于工坊最新版本，请等待 Steam 更新后重新核对",
+			"Local Steam subscription cache is older than the online Workshop item; wait for Steam to update and recheck",
+		)
 	case rep.HasLocalCache:
 		if fileDiffCount > 0 || metaDiff {
 			rep.Status = SyncOutOfSync
@@ -562,13 +568,22 @@ func buildSyncReport(it *Item, steamWSDir string, acfItems map[string]ACFItemMet
 		} else {
 			rep.Status = SyncUpToDate
 			if rep.PreviewNewerHint {
-				rep.Summary = "文件内容与本地 Steam 缓存一致，但 preview.png 修改时间晚于工坊"
+				rep.Summary = uilang.Pick(
+					"文件内容与本地 Steam 缓存一致，但 preview.png 修改时间晚于工坊",
+					"Files match local Steam cache, but preview.png is newer than the online Workshop item",
+				)
 			} else if rep.HasOnline {
-				rep.Summary = "与 Steam 工坊及本地缓存一致（无未推送改动）"
+				rep.Summary = uilang.Pick(
+					"与 Steam 工坊及本地缓存一致（无未推送改动）",
+					"In sync with Steam Workshop and local cache (no unpushed changes)",
+				)
 			} else {
-				rep.Summary = "文件内容与本地 Steam 缓存一致"
+				rep.Summary = uilang.Pick("文件内容与本地 Steam 缓存一致", "Files match local Steam cache")
 				if rep.OnlinePrivate {
-					rep.Summary += "（工坊为私密/不可公开查询，未比对在线元数据）"
+					rep.Summary += uilang.Pick(
+						"（工坊为私密/不可公开查询，未比对在线元数据）",
+						" (item is private/unlisted via public Web API; online metadata not compared)",
+					)
 				}
 			}
 		}
@@ -579,17 +594,29 @@ func buildSyncReport(it *Item, steamWSDir string, acfItems map[string]ACFItemMet
 			rep.Summary = buildNoCacheDiffSummary(rep, localNewer)
 		} else {
 			rep.Status = SyncLikelySynced
-			rep.Summary = "未订阅到本地缓存；标题/简介/标签及本地修改时间与工坊一致"
+			rep.Summary = uilang.Pick(
+				"未订阅到本地缓存；标题/简介/标签及本地修改时间与工坊一致",
+				"No local Steam cache found; title/description/tags and local mtimes match online Workshop",
+			)
 		}
 	default:
 		rep.Status = SyncUnverified
 		switch {
 		case rep.OnlinePrivate:
-			rep.Summary = "工坊物品为私密/仅好友/不可公开访问，且本机无订阅缓存"
+			rep.Summary = uilang.Pick(
+				"工坊物品为私密/仅好友/不可公开访问，且本机无订阅缓存",
+				"Workshop item is private/friends-only/inaccessible via public Web API and not cached locally",
+			)
 		case rep.OnlineError != "":
-			rep.Summary = "无法连接 Steam Web API，且本机无订阅缓存"
+			rep.Summary = uilang.Pick(
+				"无法连接 Steam Web API，且本机无订阅缓存",
+				"Unable to reach Steam Web API and no local Steam cache found",
+			)
 		default:
-			rep.Summary = "未找到在线数据或本机 Steam 订阅缓存"
+			rep.Summary = uilang.Pick(
+				"未找到在线数据或本机 Steam 订阅缓存",
+				"No online Workshop data or local Steam subscription cache found",
+			)
 		}
 	}
 	return rep
@@ -598,53 +625,65 @@ func buildSyncReport(it *Item, steamWSDir string, acfItems map[string]ACFItemMet
 func buildDiffSummary(rep *SyncReport) string {
 	var parts []string
 	if n := len(rep.AddedFiles); n > 0 {
-		parts = append(parts, fmt.Sprintf("新增 %d", n))
+		parts = append(parts, uilang.Pick(fmt.Sprintf("新增 %d", n), fmt.Sprintf("added %d", n)))
 	}
 	if n := len(rep.ModifiedFiles); n > 0 {
-		parts = append(parts, fmt.Sprintf("修改 %d", n))
+		parts = append(parts, uilang.Pick(fmt.Sprintf("修改 %d", n), fmt.Sprintf("modified %d", n)))
 	}
 	if n := len(rep.DeletedFiles); n > 0 {
-		parts = append(parts, fmt.Sprintf("删除 %d", n))
+		parts = append(parts, uilang.Pick(fmt.Sprintf("删除 %d", n), fmt.Sprintf("deleted %d", n)))
 	}
 	var sections []string
 	if len(parts) > 0 {
-		sections = append(sections, "文件变更（"+strings.Join(parts, "、")+"）")
+		sections = append(sections, uilang.Pick(
+			"文件变更（"+strings.Join(parts, "、")+"）",
+			"files ("+strings.Join(parts, ", ")+")",
+		))
 	}
 	var metaParts []string
 	if rep.TitleChanged {
-		metaParts = append(metaParts, "标题")
+		metaParts = append(metaParts, uilang.Pick("标题", "title"))
 	}
 	if rep.DescriptionChanged {
-		metaParts = append(metaParts, "简介")
+		metaParts = append(metaParts, uilang.Pick("简介", "description"))
 	}
 	if rep.TagsChanged {
-		metaParts = append(metaParts, "标签")
+		metaParts = append(metaParts, uilang.Pick("标签", "tags"))
 	}
 	if len(metaParts) > 0 {
-		sections = append(sections, "元数据变更（"+strings.Join(metaParts, "、")+"）")
+		sections = append(sections, uilang.Pick(
+			"元数据变更（"+strings.Join(metaParts, "、")+"）",
+			"metadata ("+strings.Join(metaParts, ", ")+")",
+		))
 	}
-	return "有未推送改动：" + strings.Join(sections, "；")
+	return uilang.Pick("有未推送改动：", "Unpushed changes: ") + strings.Join(sections, uilang.Pick("；", "; "))
 }
 
 func buildNoCacheDiffSummary(rep *SyncReport, localNewer bool) string {
 	var sections []string
 	if localNewer {
-		sections = append(sections, "本地文件内容修改时间晚于工坊更新时间（建议订阅以精确哈希比对）")
+		sections = append(sections, uilang.Pick(
+			"本地文件内容修改时间晚于工坊更新时间（建议订阅以精确哈希比对）",
+			"local files are newer than online Workshop update time (subscribe for exact SHA-256 diff)",
+		))
 	}
 	var metaParts []string
 	if rep.TitleChanged {
-		metaParts = append(metaParts, "标题")
+		metaParts = append(metaParts, uilang.Pick("标题", "title"))
 	}
 	if rep.DescriptionChanged {
-		metaParts = append(metaParts, "简介")
+		metaParts = append(metaParts, uilang.Pick("简介", "description"))
 	}
 	if rep.TagsChanged {
-		metaParts = append(metaParts, "标签")
+		metaParts = append(metaParts, uilang.Pick("标签", "tags"))
 	}
 	if len(metaParts) > 0 {
-		sections = append(sections, "元数据变更（"+strings.Join(metaParts, "、")+"）")
+		sections = append(sections, uilang.Pick(
+			"元数据变更（"+strings.Join(metaParts, "、")+"）",
+			"metadata ("+strings.Join(metaParts, ", ")+")",
+		))
 	}
-	return "可能有未推送改动：" + strings.Join(sections, "；")
+	return uilang.Pick("可能有未推送改动：", "Possible unpushed changes: ") + strings.Join(sections, uilang.Pick("；", "; "))
 }
 
 type hashedFile struct {
