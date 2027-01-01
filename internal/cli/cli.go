@@ -103,7 +103,7 @@ func Run(args []string, stdout, stderr io.Writer, openPub func(dll string) (stea
 		return 0
 	}
 	if openPub == nil {
-		openPub = steamugc.OpenClient
+		openPub = steamugc.OpenIsolatedClient
 	}
 
 	cmd := args[0]

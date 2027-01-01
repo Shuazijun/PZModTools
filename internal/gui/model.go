@@ -249,7 +249,7 @@ func NewModel(opts Options) *Model {
 	}
 	openPub := opts.OpenPublisher
 	if openPub == nil {
-		openPub = steamugc.OpenClient
+		openPub = steamugc.OpenIsolatedClient
 	}
 	openURLFn := opts.OpenURL
 	if openURLFn == nil {

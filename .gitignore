@@ -5,6 +5,7 @@
 *.test
 *.out
 tmp-*
+internal/steamugc/embedded/*.exe
 
 # OS & editor files
 .DS_Store

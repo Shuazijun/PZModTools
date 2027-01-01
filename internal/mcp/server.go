@@ -79,7 +79,7 @@ func (s *Server) ServeStdio() error {
 // Serve processes newline-delimited JSON-RPC 2.0 messages until EOF.
 func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	if s.OpenPublisher == nil {
-		s.OpenPublisher = steamugc.OpenClient
+		s.OpenPublisher = steamugc.OpenIsolatedClient
 	}
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)

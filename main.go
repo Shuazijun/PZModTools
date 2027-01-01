@@ -8,6 +8,7 @@ import (
 	"pzmodtools/internal/cli"
 	"pzmodtools/internal/gui"
 	"pzmodtools/internal/mcp"
+	"pzmodtools/internal/steamugc"
 	"pzmodtools/internal/uilang"
 )
 
@@ -46,6 +47,13 @@ func main() {
 		}
 		if err := srv.ServeStdio(); err != nil {
 			fmt.Fprintf(os.Stderr, "%s: %v\n", uilang.Pick("MCP 服务异常", "MCP server error"), err)
+			os.Exit(1)
+		}
+		return
+	}
+	if args[0] == "steam-worker" {
+		if err := steamugc.RunWorkerStdio(os.Stdin, os.Stdout, steamugc.OpenClient); err != nil {
+			fmt.Fprintf(os.Stderr, "%v\n", err)
 			os.Exit(1)
 		}
 		return

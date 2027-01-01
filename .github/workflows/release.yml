@@ -26,6 +26,12 @@ jobs:
       - name: Test
         run: go test ./... -count=1
 
+      - name: Verify embedded single-file build
+        shell: pwsh
+        run: |
+          pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Output tmp-ci-build.exe
+          Remove-Item -LiteralPath tmp-ci-build.exe -Force
+
   release:
     needs: test
     if: startsWith(github.ref, 'refs/tags/v')
@@ -42,7 +48,8 @@ jobs:
           go-version-file: go.mod
 
       - name: Build Windows binary
-        run: go build -ldflags="-H=windowsgui" -o PZModTools-windows-amd64.exe .
+        shell: pwsh
+        run: pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1 -Output PZModTools-windows-amd64.exe
 
       - name: Generate SHA256SUMS.txt
         shell: pwsh

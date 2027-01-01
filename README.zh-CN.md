@@ -20,7 +20,7 @@ Project Zomboid（Build 42）创意工坊独立管理工具：**GUI + CLI + MCP 
 - **简介 `@include()` 展开**：提交描述支持 `@include("relative/file.txt")` 引入 Mod 根目录下的 UTF-8 文本片段（自动拦截绝对路径与 `..` 越界）。
 - **在线与本地缓存版本核对（`sync`）**：自动查询 Steam Web API（`GetPublishedFileDetails`）并结合本机 Steam 订阅缓存（`appworkshop_108600.acf` + `content/108600/<ID>` SHA-256 哈希比对），精确列出新增（`+`）、修改（`~`）、删除（`-`）文件及标题/简介/标签差异。
 - **预览图处理**：支持一键生成 `512x512` 默认预览图，或将任意 PNG/JPEG 自动居中裁剪并缩放为 `512x512` PNG（校验体积 `<= 1,024,000` 字节）。
-- **直连本机 Steam 上传**：无需账号密码/令牌，仅在上传期间初始化 Steamworks，完成后立即 `Shutdown`。
+- **内嵌隔离子进程上传（单文件随用随放、用完即删）**：发布版将精简无界面的 Steamworks 上传子进程直接内嵌进单个 `PZModTools.exe`（无额外伴随文件）。仅在上传时按需释放到临时目录并隐藏运行（`CREATE_NO_WINDOW`），主程序（GUI / MCP / CLI）本身从不直接加载 `steam_api64.dll`。上传完成或取消后，子进程立即执行 `Shutdown` 退出并自动删除临时 `.exe`——Steam 会立刻解除“正在运行”，在 Steam 中点击“停止”也只会结束子进程，不会关掉 `PZModTools.exe`。普通源码编译版会自动以隐藏的 `steam-worker` 子进程模式运行，同样保持进程隔离。
 - **批量上传与独立上传进度队列**：内置独立的**批量上传与进度**页面，支持一键勾选待推送/全部有效 Mod，上传前自动拦截重复 Workshop ID 与未通过校验的项，复用同一个 Steamworks 会话按顺序逐个上传，实时展示每个 Mod 的状态、字节进度与耗时，支持停止队列、重试失败项、清空已完成，并从结构上确保任务严格绑定各自目录与 ID、杜绝跨 Mod 串 ID。
 - **AI 原生 CLI 与 MCP Server**：内置纯 Go **MCP stdio Server**（9 个结构化工具），所有 CLI 子命令支持统一 `--json` 输出。详见 [docs/MCP.zh-CN.md](docs/MCP.zh-CN.md)（[English Docs](docs/MCP.md)）。
 
@@ -144,10 +144,12 @@ go run ./cmd/genicon   # 可选：重新生成多分辨率 ICO、512x512 PNG 与
 gofmt -w .
 go vet ./...
 go test ./... -count=1
-go build -ldflags="-H=windowsgui" -o PZModTools.exe .
+go build -ldflags="-H=windowsgui" -o PZModTools.exe .   # 开发版（自动以隐藏的自身 steam-worker 子进程隔离）
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1   # 发布版单文件（内嵌随用随放、用完自动删的隔离子进程）
 ```
 
-- 使用 `-ldflags="-H=windowsgui"` 编译可避免双击启动 GUI 时弹出额外的 CMD 窗口；命令行子命令仍会自动附着父控制台，`mcp` stdio 模式不受影响。
+- 使用 `-ldflags="-H=windowsgui"` 编译可避免双击启动 GUI 时弹出额外的 CMD 窗口；命令行子命令仍会自动附着父控制台，`mcp` 与 `steam-worker` 的 stdio 管道不受影响。
+- `scripts/build.ps1` 会先编译极简无界面的 `./cmd/steamworker`，再通过 `-tags embed_steamworker` 内嵌进单个 `PZModTools.exe`，并在构建完成后自动清理临时子进程文件。
 - 根目录 `resource_windows_amd64.syso` 内嵌 10 档高清图标分辨率（`16/20/24/32/40/48/64/96/128/256`）。
 
 ---

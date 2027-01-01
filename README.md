@@ -20,7 +20,7 @@ Built in pure Go (zero CGO) with a native desktop UI powered by [Viva](https://g
 - **`@include()` Description Expansion** — Supports `@include("relative/file.txt")` inside descriptions to inline UTF-8 fragments relative to the mod root (blocks absolute paths and `..` traversal).
 - **Online & Local Cache Version Diff (`sync`)** — Queries Steam Web API (`GetPublishedFileDetails`) and compares against local Steam Workshop cache (`appworkshop_108600.acf` + `content/108600/<ID>` SHA-256 hashes), reporting added (`+`), modified (`~`), and deleted (`-`) files plus title/description/tag differences.
 - **Preview Image Tools** — One-click `512x512` default preview generation, or center-crop & resize any PNG/JPEG into a validated `512x512` PNG (`<= 1,024,000` bytes).
-- **Direct Steamworks Upload** — Dynamically loads `steam_api64.dll` from your Project Zomboid installation to connect directly to your running local Steam client. No passwords, API keys, or tokens required. Initializes Steamworks only during upload and shuts it down immediately afterward.
+- **Isolated Subprocess Steamworks Upload** — Dynamically loads `steam_api64.dll` inside an embedded, extract-on-demand, auto-deleted hidden worker subprocess (single-file release binary with zero sibling `.exe`). No passwords, API keys, or tokens required. Once an upload finishes, the worker shuts down Steamworks, exits, and removes its temporary binary immediately — so Steam clears Project Zomboid's "Running" status right away and clicking Stop in Steam never terminates `PZModTools.exe`. Plain dev builds fall back to a hidden `steam-worker` self-subprocess so isolation always holds.
 - **Batch Upload & Dedicated Upload Queue** — Dedicated **Batch & Uploads** view lets you select multiple mods (with quick-select for out-of-sync or all valid mods), block duplicate Workshop IDs or validation issues before upload, run all queued jobs sequentially over a single Steamworks session with per-mod progress bars and byte counters, cancel remaining jobs, retry failed/cancelled items, and keep every job strictly bound to its source folder.
 - **AI-Native CLI & MCP Server** — Built-in pure-Go **MCP stdio server** (9 structured tools) and `--json` output across all CLI subcommands. See [docs/MCP.md](docs/MCP.md) ([中文文档](docs/MCP.zh-CN.md)).
 
@@ -144,10 +144,12 @@ go run ./cmd/genicon   # optional: regenerate .ico, 512x512 PNG, and resource_wi
 gofmt -w .
 go vet ./...
 go test ./... -count=1
-go build -ldflags="-H=windowsgui" -o PZModTools.exe .
+go build -ldflags="-H=windowsgui" -o PZModTools.exe .   # dev build (uses hidden self steam-worker subprocess)
+pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build.ps1   # single-file release build with embedded auto-deleted worker
 ```
 
-- `-ldflags="-H=windowsgui"` prevents a blank CMD console window when launching the GUI directly, while CLI subcommands still attach to the parent terminal automatically and `mcp` stdio stays clean.
+- `-ldflags="-H=windowsgui"` prevents a blank CMD console window when launching the GUI directly, while CLI subcommands still attach to the parent terminal automatically and `mcp` / `steam-worker` stdio stay clean.
+- `scripts/build.ps1` compiles the tiny headless worker (`./cmd/steamworker`), embeds it via `-tags embed_steamworker` into a single `PZModTools.exe`, and removes the intermediate worker executable afterward.
 - `resource_windows_amd64.syso` embeds 10 icon resolutions (`16`–`256` px) for Explorer, Task Manager, and Windows taskbar integration.
 
 ---
